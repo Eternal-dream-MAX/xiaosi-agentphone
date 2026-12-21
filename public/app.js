@@ -1,0 +1,592 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const CONTENT = byId("content");
+const modeLabel = byId("mode-label");
+const headings = {overview:"号码总览",numbers:"我的号码",messages:"短信记录",calls:"通话记录",usage:"项目用量"};
+const directionLabels = { inbound: "收到", incoming: "收到", outbound: "发出", outgoing: "发出", web: "网页通话" };
+const statusLabels = {
+  active: ["使用中","good"], enabled: ["已启用","good"], disabled: ["未启用","warn"],
+  registration_required: ["待运营商登记","warn"], not_registered: ["待运营商登记","warn"],
+  activating: ["开通中","warn"], provisioning: ["开通中","warn"], grace_period: ["续费宽限期","warn"],
+  released: ["已释放","bad"], deleted: ["已删除","bad"], failed: ["失败","bad"],
+  undelivered: ["未送达","bad"], delivered: ["已送达","good"], sent: ["已发送","good"],
+  received: ["已收取","good"], queued: ["排队中","warn"], pending: ["处理中","warn"],
+  completed: ["已结束","good"], answered: ["已接听","good"], "in-progress": ["通话中","warn"],
+  in_progress: ["通话中","warn"], ringing: ["响铃中","warn"], busy: ["忙线","warn"],
+  "no-answer": ["无人接听","warn"], no_answer: ["无人接听","warn"], canceled: ["已取消","bad"], cancelled: ["已取消","bad"],
+  inactive: ["未启用","warn"], expired: ["已到期","bad"], restricted: ["受限","warn"]
+};
+const typeLabels = { local: "本地号码", sms: "标准短信／语音号码", standard: "标准号码", toll_free: "免付费号码", "toll-free": "免付费号码", imessage: "iMessage 专线" };
+const channels = { sms: "普通短信", mms: "彩信", rcs: "RCS 消息", imessage: "iMessage", whatsapp: "WhatsApp" };
+const state = { view: "overview", data: null, selected: "", busy: false, error: "", notice: "", directions: {messages:"all",calls:"all"}, query: {messages:"",calls:""}, reveal: {messages:false,calls:false} };
+// Transport capability is distinct from the provider key. Only this launch token can
+// survive a reload in the current tab; provider credentials never enter DOM storage.
+const initialHash=window.location.hash.slice(1);
+let capability="";
+try { capability=window.sessionStorage?.getItem("ap-launch") || ""; } catch {}
+if(initialHash.startsWith("session=")){
+  const launch=new URLSearchParams(initialHash).get("session") || "";
+  try { window.history.replaceState(null,"",window.location.pathname+window.location.search); } catch {}
+  if(/^[A-Za-z0-9_-]{20,256}$/.test(launch)){
+    capability=launch;
+    try { window.sessionStorage?.setItem("ap-launch",launch); } catch {}
+  }
+}
+Object.assign(state,{desktop:false,sessionMode:"",pane:false,mutating:false,restoreError:"",booting:true,statusUnknown:false});
+const authHeaders=()=>capability ? {"X-AP-Session":capability} : {};
+function dropSnapshot() {
+  ++sessionRevision;clearTimeout(expiryTimer);++serial; activeRequest?.abort(); state.data=null; state.selected=""; state.error=""; state.notice=""; state.busy=false;
+  state.directions={messages:"all",calls:"all"}; state.query={messages:"",calls:""}; state.reveal={messages:false,calls:false};
+}
+function accountView() {
+  const shown=state.desktop && state.pane;
+  byId("connect-panel").hidden=!shown; CONTENT.hidden=shown;
+  byId("quit-app").hidden=!state.desktop || !capability;
+  byId("quit-app").disabled=state.mutating;
+  byId("leave-demo").hidden=!state.desktop || state.sessionMode!=="demo" || state.pane || !capability;
+  byId("account").hidden=!state.desktop || state.pane || !capability;
+  byId("account").textContent=state.sessionMode==="live" ? "断开连接" : "连接账号";
+  byId("account").disabled=state.mutating;
+  byId("refresh").hidden=shown;
+  byId("try-demo").textContent=state.sessionMode==="demo" ? "返回演示" : "先看演示";
+  for (const id of ["api-key","connect-submit","try-demo"]) byId(id).disabled=state.mutating || !capability;
+  byId("connect-submit").textContent=state.mutating ? "请稍候…" : "连接我的号码 →";
+  byId("connect-error").hidden=!state.restoreError; byId("connect-error").textContent=state.restoreError;
+  document.querySelectorAll(".nav [data-view]").forEach(b=>{b.disabled=shown || state.booting || state.mutating;});
+  return shown;
+}
+function beginConnect() {
+  state.pane=true; state.restoreError=""; byId("api-key").value=""; render();
+  byId("connect-title").focus?.();
+}
+async function changeSession(kind){
+  if(state.mutating || !state.desktop || !capability) return;
+  const field=byId("api-key");
+  const value=kind==="live" ? field.value.trim() : "";
+  if(kind==="live"&&!value){ field.focus(); return; }
+  field.value="";
+  if(kind==="demo"&&state.sessionMode==="demo"){state.pane=false; state.restoreError=""; if(!state.data) await refresh(""); else render(); byId("view-title").focus?.(); return;}
+
+  dropSnapshot(); state.mutating=true; state.pane=true; state.restoreError=""; render();
+  const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),30000);
+  try {
+    const opts={method:kind==="setup"?"DELETE":"POST",cache:"no-store",headers:authHeaders(),signal:controller.signal,referrerPolicy:"same-origin"};
+    if(kind!=="setup"){opts.headers["Content-Type"]="application/json"; opts.body=JSON.stringify(kind==="live"?{apiKey:value}:{demo:true});}
+    const res=await fetch("/api/session",opts);
+    if(!res.ok) {
+      if(res.status===400) throw Error("密钥格式不对。请从官方设置复制完整的 API Key，不要输入验证码或邮箱密码。");
+      if(res.status===401) throw Error("官方未接受这把密钥。请回到官方设置，重新复制完整的 API Key。");
+      if(res.status===403) throw Error("本机连接未获授权，或密钥权限不足。请从应用重新打开，再核对官方设置。");
+      if(res.status===429) throw Error("请求太频繁，请稍等片刻再试。");
+      throw Error("暂时无法完成连接操作。请检查网络，再试一次。");
+    }
+    const out=await res.json();
+    if(out?.mode!==kind) throw Error("本机返回了不匹配的连接状态。请重新打开应用。");
+    state.sessionMode=out.mode; state.pane=kind==="setup"; state.mutating=false;
+    if(state.view!=="overview"){state.view="overview";window.history.replaceState(null,"",window.location.pathname+window.location.search+"#overview");}
+    if(!state.pane){await refresh("");byId("view-title").focus?.();}
+    else {render();byId("connect-title").focus?.();}
+  } catch (err) {
+    state.sessionMode="setup"; state.mutating=false; state.pane=true;
+    state.restoreError=err?.name==="AbortError"?"操作超时，连接状态未确认。请重新打开应用核对状态。":(err instanceof TypeError || err instanceof SyntaxError ? "无法连接本机服务，请从应用重新打开。" : err.message);
+    render(); field.focus();
+  } finally {clearTimeout(timeout);}
+}
+async function boot() {
+  state.booting=true; state.statusUnknown=false; render();
+  const abort=new AbortController(), timeout=setTimeout(()=>abort.abort(),10000);
+  try {
+    const res=await fetch("/api/status",{cache:"no-store",headers:authHeaders(),signal:abort.signal});
+    const out=await res.json(); state.desktop=out?.desktop===true || !!capability; state.booting=false;
+    if(!res.ok || !["setup","demo","live"].includes(out?.mode) || (state.desktop&&!capability)) {
+      state.pane=state.desktop; state.restoreError="本机连接已失效，请退出后重新打开 Xiaosi-AgentPhone 号码管理台。";
+      if(!state.desktop) throw Error("无法确认本机服务状态。请重新打开应用。");
+      state.sessionMode="setup"; render(); return;
+    }
+    state.sessionMode=out.mode; state.pane=state.desktop&&out.mode==="setup";
+    render(); if(!state.pane) await refresh("");
+  } catch {state.booting=false; state.statusUnknown=true; state.error="无法确认本机服务状态。请重新打开应用，或点刷新重试。";render();}
+  finally {clearTimeout(timeout);}
+}
+let serial = 0;
+let activeRequest;
+let expiryTimer;
+let sessionRevision=0;
+function markAccess(){
+  clearTimeout(expiryTimer); if(!state.desktop || state.sessionMode!=="live")return;
+  expiryTimer=setTimeout(()=>{ if(state.sessionMode==="live"&&!state.closed){dropSnapshot();beginConnect();state.restoreError="为保护通信隐私，已隐藏长时间未刷新的记录。请重新连接。";render();} },30*60*1000);
+}
+async function checkReturning(){
+  if(!state.desktop || state.closed || state.mutating || state.pane || !capability || state.sessionMode!=="live")return;
+  const rev=sessionRevision;
+  const controller=new AbortController(), time=setTimeout(()=>controller.abort(),10000);
+  try{
+    const res=await fetch("/api/status",{headers:authHeaders(),cache:"no-store",signal:controller.signal});
+    const out=await res.json();
+    if(rev!==sessionRevision || state.mutating || state.closed)return;
+    if(res.ok && out?.mode==="live")return;
+    dropSnapshot();state.sessionMode="setup";state.pane=true;state.restoreError="上次连接已结束，请重新连接。";render();
+  }catch{
+    if(rev===sessionRevision&&!state.mutating&&!state.closed){dropSnapshot();state.sessionMode="setup";state.pane=true;state.restoreError="无法确认连接，已隐藏原先的记录。请重新连接。";render();}
+  }finally{clearTimeout(time);}
+}
+window.addEventListener("focus",checkReturning);
+window.addEventListener("pageshow",e=>{if(e.persisted)checkReturning();});
+document.addEventListener?.("visibilitychange",()=>{if(document.visibilityState==="visible")checkReturning();});
+
+const DASHBOARD = "https://agentphone.ai/dashboard";
+const fmtNumber = new Intl.NumberFormat("zh-CN");
+const fmtDate = new Intl.DateTimeFormat("zh-CN", { year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false });
+
+function el(tag, className, text) {
+  const n = document.createElement(tag);
+  if (className) n.className = className;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+function lookup(dict, value, fallback) {
+  return typeof value === "string" && Object.hasOwn(dict,value.toLowerCase()) ? dict[value.toLowerCase()] : fallback;
+}
+function integer(n) { return typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? fmtNumber.format(n) : "—"; }
+function stamp(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? fmtDate.format(date) : "";
+}
+function headingName(val) { return typeof val === "string" && val.trim() ? val : "号码不可用"; }
+// Format strict NANP values for display only; selectors, API calls and clipboard keep their original values.
+function displayNumber(value) {
+  return value.replace(/^\+1([0-9]{3})([0-9]{3})([0-9]{4})$/, "+1 ($1) $2-$3");
+}
+function status(raw) {
+  if (!raw) return null;
+  const [label,tone] = lookup(statusLabels,raw,["状态未识别",""]);
+  const node = pill(label,tone); node.className += " status"; return node;
+}
+function pill(label, tone) {
+  const e = el("span","pill",label);
+  if (tone) e.dataset.tone = tone;
+  return e;
+}
+function timeNode(value) {
+  const s = stamp(value);
+  const n = el("time",undefined,s || "时间不可用");
+  if (s) n.dateTime = new Date(value).toISOString();
+  return n;
+}
+function duration(seconds) {
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return "时长未提供";
+  const secs = Math.floor(seconds);
+  return secs < 60 ? `${secs} 秒` : `${Math.floor(secs / 60)} 分 ${secs % 60} 秒`;
+}
+function sourceLink(text,url) {
+  const a = el("a",undefined,text);
+  a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer";
+  a.setAttribute("aria-label",text.replace(/\s*↗$/, "") + "（在浏览器中打开）");
+  return a;
+}
+function panel(title, trailing) {
+  const box = el("section","panel");
+  const row = el("div","panel-top");
+  row.append(el("h2",null,title));
+  if (trailing) row.append(trailing);
+  box.append(row);
+  return box;
+}
+function empty(primary, secondary) {
+  const e = el("div","empty");
+  e.append(el("p",null,primary));
+  if (secondary) e.append(el("p",null,secondary));
+  return e;
+}
+function metric(label, value) {
+  const e = el("div","metric");
+  e.append(el("dt",null,label),el("dd",null,value)); return e;
+}
+function emptyOrFailure(d,key, fallback) {
+  return d.errors?.[key] ? empty("暂时无法读取",d.errors[key]) : empty(fallback);
+}
+function qualityNote(d,key) {
+  return typeof d.warnings?.[key] === "string" && d.warnings[key] ? el("p","quality-note",d.warnings[key]) : null;
+}
+function countNote(d,key) {
+  if (!d.truncated?.[key]) return "";
+  const limit = integer(d.limits?.[key]);
+  return limit === "—" ? "仅显示当前接口返回的部分记录。" : `仅显示最近 ${limit} 条记录，筛选基于已加载的记录。`;
+}
+function copyNumber(phone) {
+  const btn = el("button","button","复制号码");
+  btn.type = "button";
+  btn.addEventListener("click",async () => {
+    try { await navigator.clipboard.writeText(phone); btn.textContent = "已复制"; }
+    catch { btn.textContent = "未能复制"; }
+  });
+  return btn;
+}
+function recordSubject(row) {
+  return headingName(dirOf(row) === "inbound" ? row.from : dirOf(row) === "outbound" ? row.to : (row.from || row.to));
+}
+function recentActivity(d) {
+  const box = panel("最近通信"); box.className += " activity-panel";
+  const all = [];
+  for (const key of ["messages","calls"]) {
+    if (d.errors?.[key]) { box.append(el("p","quality-note",(key === "messages" ? "短信" : "通话") + "暂时无法读取。")); continue; }
+    for (const row of d[key]) all.push({row,key});
+  }
+  all.sort((a,b)=>(Date.parse(b.row.createdAt) || 0) - (Date.parse(a.row.createdAt) || 0));
+  const list = el("ul","recent-list");
+  for (const {key,row} of all.slice(0,3)) {
+    const item=el("li","recent-row");
+    const dir=dirOf(row), subject=recordSubject(row);
+    const label=key==="messages" ? ({inbound:"收到短信",outbound:"发出短信"})[dir] || "短信" : ({inbound:"来电",outbound:"去电"})[dir] || "通话";
+    const labelNode=el("span","event-label",label);
+    labelNode.dataset.kind=key;
+    item.append(labelNode,el("span","recent-peer",subject==="号码不可用" ? subject : maskNumber(subject)),timeNode(row.createdAt));
+    list.append(item);
+  }
+  if (all.length) box.append(list);
+  else if (!d.errors?.messages && !d.errors?.calls) box.append(empty("这个号码还没有通信记录。"));
+  return box;
+}
+function renderNumbers(d, deep) {
+  const picker = !deep && d.numbers.length > 1 ? numberSelect(d,true) : null;
+  const p = panel(deep ? "已分配的号码" : "当前号码",picker);
+  p.className += deep ? " directory-panel" : " current-number";
+  if(!deep){const art=byId("connect-panel").querySelector(".route-art")?.cloneNode(true); if(art) p.append(art);}
+
+  const quality = qualityNote(d,"numbers"); if (quality) p.append(quality);
+  if (d.errors?.numbers || !d.numbers.length) {
+    p.append(emptyOrFailure(d,"numbers","没有可显示的号码。")); return p;
+  }
+  const grid = el("div","numbers");
+  for (const num of (deep ? d.numbers : d.numbers.filter(n=>n.id===d.selectedNumberId))) {
+    const card = el("article","number-card");
+    const top = el("div","number-line"), phone = headingName(num.phoneNumber);
+    top.append(el("span","phone",displayNumber(phone)));
+    if (phone !== "号码不可用") top.append(copyNumber(phone));
+    card.append(top);
+    const meta = el("div","number-meta"), st = status(num.status), type = lookup(typeLabels,num.type,"");
+    if (st) meta.append(st);
+    if (type) meta.append(el("span","number-type",type));
+    if (meta.children.length) card.append(meta);
+    if (deep) {
+      const facts=el("dl","number-facts");
+      function fact(key,value) {const block=el("div"); block.append(el("dt",null,key),el("dd",null,value)); facts.append(block);}
+      if (typeof num.inboundCallsEnabled === "boolean") fact("来电",num.inboundCallsEnabled?"允许接听":"已关闭");
+      const out=status(typeof num.outboundSms==="object" && num.outboundSms!==null?num.outboundSms.status:num.outboundSms);
+      if(out) fact("短信发送",out.textContent);
+      if(stamp(num.createdAt)) fact("分配时间",stamp(num.createdAt));
+      if(stamp(num.renewsAt)) fact("下次续期",stamp(num.renewsAt));
+      if(stamp(num.expiresAt)) fact("释放时间",stamp(num.expiresAt));
+      if(facts.children.length) card.append(facts);
+      if(!stamp(num.renewsAt)) card.append(el("p","fine-print","下次续期时间未提供，请到官方后台核对。"));
+    }
+    const links=el("div","number-actions");
+    for (const [view,caption] of [["messages","查看短信"],["calls","查看通话"]]) {
+      const btn=el("button","button quick-link",caption);
+      btn.type="button"; btn.disabled=state.busy; btn.setAttribute("aria-label",phone+"："+caption);
+      btn.addEventListener("click",async()=>{
+        const originalView=state.view;
+        if(num.id!==state.selected && !(await refresh(num.id))) return;
+        if(state.view!==originalView || num.id!==state.selected) return;
+        state.query[view]=""; state.directions[view]="all"; state.reveal[view]=false; go(view);
+      }); links.append(btn);
+    }
+    card.append(links); grid.append(card);
+  }
+  p.append(grid);
+  const note=countNote(d,"numbers"); if(note) p.append(el("p","fine-print",note));
+  return p;
+}
+function numberSelect(d,compact=false) {
+  if (!d.numbers.length) return null;
+  const s = el("select");
+  s.setAttribute("aria-label","选择号码");
+  for (const n of d.numbers) {
+    const item = el("option",null,displayNumber(headingName(n.phoneNumber)));
+    item.value = n.id;
+    s.append(item);
+  }
+  const effective = d.selectedNumberId || state.selected;
+  if (effective && d.numbers.some(n => n.id === effective)) s.value = effective;
+  s.disabled = state.busy;
+  s.addEventListener("change",async () => {
+    const view = state.view;
+    const restore = document.activeElement === s;
+    await refresh(s.value);
+    if (restore && view === state.view && document.activeElement === document.body) CONTENT.querySelector('select[aria-label="选择号码"]')?.focus();
+  });
+  if (compact) { const wrap=el("label","switch-number"); const caption=el("span",null,"切换号码"); caption.setAttribute("aria-hidden","true"); wrap.append(caption,s); return wrap; }
+  return s;
+}
+function directionSelect(key) {
+  const s = el("select");
+  s.setAttribute("aria-label","筛选通信方向");
+  for (const [k,label] of [["all","全部方向"],["inbound",key==="calls"?"来电":"收到"],["outbound",key==="calls"?"去电":"发出"],...(key==="calls"?[["other","网页通话／未标明"]]:[["other","未标明"]])]) {
+    const op = el("option",null,label); op.value = k; s.append(op);
+  }
+  s.value = state.directions[key];
+  return s;
+}
+function dirOf(record) {
+  if (record.direction === "inbound" || record.direction === "incoming") return "inbound";
+  if (record.direction === "outbound" || record.direction === "outgoing") return "outbound";
+  return "other";
+}
+function maskNumber(raw) {
+  const digits = raw.replace(/[^0-9]/g,"");
+  return digits.length > 4 ? "•••• " + digits.slice(-4) : "号码已隐藏";
+}
+function rowFor(row,key) {
+  const card=el("article","entry");
+  let subject=recordSubject(row);
+  if(subject!=="号码不可用") subject=state.reveal[key]?displayNumber(subject):maskNumber(subject);
+  const sender=el("div","entry-person");
+  sender.append(el("h3",null,subject));
+  if(key==="messages") { const ch=lookup(channels,row.channel,""); if(ch) sender.append(el("span","subtext",ch)); }
+  const direction=key==="calls" && dirOf(row)!=="other" ? (dirOf(row)==="inbound"?"来电":"去电") : lookup(directionLabels,row.direction,"方向未标明");
+  const way=el("span","entry-direction",direction);
+  const stateNode=el("span","entry-status"); stateNode.append(status(row.status)||el("span","subtext","未提供状态"));
+  const last=el("div","entry-extra");
+  if(key==="calls") last.append(el("span",null,duration(row.durationSeconds)));
+  else if(typeof row.body==="string" && row.body.length) {
+    const details=el("details","body-disclosure"), summ=el("summary",null,"显示短信内容");
+    details.append(summ);
+    details.addEventListener("toggle",()=>{
+      summ.textContent=details.open?"隐藏短信内容":"显示短信内容";
+      card.dataset.open=String(details.open);
+      if(details.open) details.append(el("pre","message-text",row.body));
+      else details.querySelector(".message-text")?.remove();
+    });
+    last.append(details);
+  } else last.append(el("span","subtext","无正文"));
+  const event=el("div","entry-event"); event.append(timeNode(row.createdAt));
+  const metadata=el("div","entry-meta"); metadata.append(way,stateNode);
+  card.append(sender,metadata,event,last); return card;
+}
+function renderCommunication(d,key) {
+  const noun = key === "calls" ? "通话" : "短信";
+  const controls = el("div","controls");
+  const number = numberSelect(d);
+  if (number) controls.append(number);
+  const direction = directionSelect(key);
+  const q = el("input");
+  const searchLabel = key === "messages" ? "搜索号码或短信内容" : "搜索对方号码";
+  q.type = "search"; q.placeholder = searchLabel; q.setAttribute("aria-label",searchLabel);
+  q.autocomplete = "off"; q.spellcheck = false; q.value = state.query[key];
+  const reveal = el("button","button",state.reveal[key]?"隐藏对方号码":"显示对方号码");
+  reveal.type = "button"; reveal.setAttribute("aria-pressed",String(state.reveal[key]));
+  controls.append(direction,q);
+  const p = el("section","panel records-panel");
+  p.setAttribute("aria-label",noun+"筛选与记录"); p.append(controls);
+  const quality = qualityNote(d,key); if (quality) p.append(quality);
+  const filters = el("div","filter-summary");
+  const result = el("span","filters-count");
+  result.setAttribute("role","status"); result.setAttribute("aria-live","polite");
+  const reset = el("button","text-button","清除筛选");
+  reset.type = "button";
+  const actions=el("div","filter-actions"); actions.append(reset,reveal); filters.append(result,actions);
+  const list = el("div","rows");
+  list.setAttribute("aria-label",noun+"列表");
+  const labels=el("div","list-columns");
+  labels.setAttribute("aria-hidden","true");
+  for(const v of ["对方号码","方向","状态","时间",key==="messages"?"正文":"时长"]) labels.append(el("span",null,v));
+  p.append(filters,labels,list);
+  const note = countNote(d,key);
+  if (note) p.append(el("p",null,note));
+  function draw() {
+    reset.hidden = state.query[key] === "" && state.directions[key] === "all";
+    result.textContent = "";
+    if (d.errors?.[key] || d.errors?.numbers) {
+      list.replaceChildren(empty("暂时无法读取",d.errors[key] || d.errors.numbers));
+      return;
+    }
+    if (!d.selectedNumberId) {
+      list.replaceChildren(empty(`没有可读取${noun}的号码。`));
+      return;
+    }
+    const search = state.query[key].trim().toLowerCase();
+    const direction = state.directions[key];
+    const digits = /^[+0-9().\s-]+$/.test(search) ? search.replace(/\D/g,"") : "";
+    const records = d[key].filter(r => {
+      if (direction !== "all" && dirOf(r) !== direction) return false;
+      if (!search) return true;
+      if (key === "messages" && typeof r.body === "string" && r.body.toLowerCase().includes(search)) return true;
+      const numbers = dirOf(r) === "inbound" ? [r.from] : dirOf(r) === "outbound" ? [r.to] : [r.from,r.to];
+      return numbers.some(n => typeof n==="string" && (n.toLowerCase().includes(search) || (digits && n.replace(/\D/g,"").includes(digits))));
+    });
+    result.textContent = reset.hidden ? `已加载 ${d[key].length} 条${noun}` : `匹配 ${records.length} 条 / 已加载 ${d[key].length} 条`;
+    if (records.length) list.replaceChildren(...records.map(r=>rowFor(r,key)));
+    else list.replaceChildren(empty(d[key].length ? "当前筛选没有匹配记录。" : `这个号码暂无${noun}记录。`));
+  }
+  reset.addEventListener("click",()=>{
+    state.query[key]=""; q.value=""; state.directions[key]="all"; direction.value="all";
+    draw(); q.focus();
+  });
+  direction.addEventListener("change",()=>{state.directions[key]=direction.value;draw();});
+  reveal.addEventListener("click",()=>{
+    state.reveal[key]=!state.reveal[key];
+    reveal.textContent=state.reveal[key]?"隐藏对方号码":"显示对方号码";
+    reveal.setAttribute("aria-pressed",String(state.reveal[key]));
+    draw();
+  });
+  q.addEventListener("input",()=>{state.query[key]=q.value;draw();});
+  draw(); return p;
+}
+function renderUsage(d,overview) {
+  const payment = sourceLink("去官方后台充值 ↗",DASHBOARD);
+  payment.className = "button payment-link";
+  const p = panel(overview ? "账单与充值" : "计费说明",payment); p.className += " billing-panel";
+  const text = el("p",null,"在官方后台管理余额、账单、付款方式与自动充值。点击会打开浏览器，不会自动充值。");
+  p.append(text);
+  if (!overview) {
+    const note = el("p",null,"近 30 天的账户用量不是账单金额。短信可能按多段计费，通话取决于模式与时长。查看 ");
+    note.append(sourceLink("官方计费说明 ↗","https://docs.agentphone.ai/usage"),document.createTextNode("。")); p.append(note);
+  }
+  const hookCount = d.usage?.webhookDeliveriesLast30d;
+  const summary = el("p",null,`近 30 天回调投递：${integer(hookCount)} · 号码额度：${integer(d.usage?.numbersUsed)} /${integer(d.usage?.numbersLimit)} · 剩余可分配号码：${integer(d.usage?.numbersRemaining)}`);
+  if (!overview && d.usage) p.append(summary);
+  if (d.errors?.usage) p.append(emptyOrFailure(d,"usage","当前用量不可用。"));
+  return p;
+}
+function renderMetrics(d) {
+  const wrap=panel("项目概况",el("span","period-label","整个项目")); wrap.className+=" project-area";
+  const e=el("dl","metrics");
+  e.append(metric("当前已分配号码",d.errors?.numbers?"—":integer(d.numbers.length)),metric("近 30 天短信",integer(d.usage?.messagesLast30d)),metric("近 30 天通话",integer(d.usage?.callsLast30d)));
+  wrap.append(e,el("p","fine-print","短信和通话按整个项目统计，不随所选号码改变。"+(d.truncated?.numbers||d.warnings?.numbers?"号码仅统计已加载的清单。":"")));
+  return wrap;
+}
+function applyHeader() {
+  byId("view-title").textContent=headings[state.view];
+  document.querySelectorAll(".nav [data-view]").forEach(b=>{
+    if (b.dataset.view===state.view) b.setAttribute("aria-current","page");
+    else b.removeAttribute("aria-current");
+  });
+}
+function render() {
+  applyHeader();
+  if(state.closed){
+    byId("connect-panel").hidden=true;byId("refresh").hidden=true;byId("account").hidden=true;
+    byId("quit-app").hidden=true;byId("leave-demo").hidden=true;byId("setup-guide").hidden=true;
+    byId("view-title").textContent="应用已退出";byId("mode").dataset.mode="setup";
+    byId("mode-label").textContent="已退出";byId("updated").textContent="";byId("error").hidden=true;
+    byId("context").textContent="已清除本次连接，可以关闭此窗口。";
+    CONTENT.hidden=false;CONTENT.replaceChildren(empty("下次使用时，重新打开 Xiaosi-AgentPhone 号码管理台。"));CONTENT.setAttribute("aria-busy","false");
+    document.querySelectorAll(".nav [data-view]").forEach(b=>{b.disabled=true;});return;
+  }
+  if(accountView()){
+    byId("view-title").textContent="账号连接";
+    document.querySelectorAll(".nav [data-view]").forEach(b=>{b.removeAttribute("aria-current");});
+    byId("mode").dataset.mode=state.sessionMode==="demo"?"demo":"setup";
+    modeLabel.textContent=state.sessionMode==="demo"?"演示模式":"本机连接";
+    byId("context").textContent=state.mutating?"正在更新本机连接…":"只在这台电脑上连接你的号码。";
+    byId("updated").textContent="";byId("setup-guide").hidden=true;byId("error").hidden=true;
+    CONTENT.replaceChildren();CONTENT.setAttribute("aria-busy","false");return;
+  }
+  const d = state.data;
+  const failed = Object.keys(d?.errors || {}).filter(key => d.errors[key]);
+  const sections = {numbers:"号码",messages:"短信",calls:"通话",usage:"用量"};
+  const warned = Object.keys(d?.warnings || {}).filter(key => d.warnings[key]);
+  const noLiveData = d?.mode === "live" && failed.includes("numbers") && failed.includes("usage");
+  const mode = state.error ? (d ? "stale" : "error") : !d ? "loading" : d.mode === "demo" ? "demo" : noLiveData ? "error" : failed.length || warned.length ? "partial" : "live";
+  byId("mode").dataset.mode = mode;
+  modeLabel.textContent = ({live:"实号已同步",demo:"演示模式",partial:"实号部分同步",stale:"刷新失败",error:"未连通",loading:"正在连接"})[mode];
+  byId("refresh").setAttribute("aria-disabled",String(state.busy));
+  const banner = byId("error");
+  banner.hidden = !state.error; banner.textContent = state.error;
+  byId("updated").textContent = d?.updatedAt && stamp(d.updatedAt) ? (noLiveData ? "最近读取尝试：" : "数据时间：") + stamp(d.updatedAt) : "";
+  const guide = byId("setup-guide"); guide.hidden = state.desktop || mode === "loading" || (d?.mode === "live" && mode === "live");
+  byId("setup-title").textContent = mode === "demo" ? "连接自己的号码" : "检查本机连接设置";
+  const context = byId("context");
+  if(state.busy) context.textContent = d ? "正在刷新，以下仍是上次读取的结果…" : "正在获取数据…";
+  else if(state.error) context.textContent = d ? `本次刷新失败。以下是上次读取的${d.mode==="demo"?"演示":"实号"}结果，不是最新状态。` : "未加载到数据。检查本地服务后可点「刷新」重试。";
+  else if(mode==="demo") context.textContent = "当前展示虚构样例，未使用你的账户数据。";
+  else if(noLiveData) context.textContent = "官方号码和用量均未能读取。请检查网络与项目密钥，然后刷新。";
+  else if(mode==="partial") {
+    const names = keys => keys.map(k=>sections[k] || "其他").join("、");
+    context.textContent = [failed.length && ("未能同步：" + names(failed) + "。"),warned.length && ("部分记录未显示：" + names(warned) + "。")].filter(Boolean).join(" ");
+  }
+  else if(mode==="live") context.textContent = "已从官方接口读取 · 时间按本机时区显示";
+  if (!state.busy && state.notice) context.textContent += " " + state.notice;
+  CONTENT.setAttribute("aria-busy",String(state.busy));
+  if (!d) {
+    CONTENT.replaceChildren(el("div","placeholder",state.busy ? "正在读取，请稍候…" : "可点击右上角刷新重试。")); return;
+  }
+  if (state.view === "numbers") CONTENT.replaceChildren(renderNumbers(d,true));
+  else if (state.view === "messages" || state.view === "calls") CONTENT.replaceChildren(renderCommunication(d,state.view));
+  else if (state.view === "usage") CONTENT.replaceChildren(renderMetrics(d),renderUsage(d,false));
+  else { const opener=el("div","overview-grid"); opener.append(renderNumbers(d,false)); if(d.selectedNumberId && !d.errors?.numbers) opener.append(recentActivity(d)); CONTENT.replaceChildren(opener,renderMetrics(d),renderUsage(d,true)); }
+}
+function go(view) {
+  if (!Object.hasOwn(headings,view) || view===state.view) return;
+  window.location.hash = view;
+}
+window.addEventListener("hashchange",()=>{
+  const view = window.location.hash.slice(1);
+  if (!Object.hasOwn(headings,view) && view) return;
+  state.view = view || "overview";
+  render(); byId("view-title").focus?.();
+
+});
+async function refresh(id = state.selected) {
+  const run = ++serial;
+  activeRequest?.abort();
+  const controller = new AbortController(); activeRequest=controller;
+  state.busy=true; state.error=""; state.notice=""; render();
+  const timeout=setTimeout(()=>controller.abort(),30000);
+  try {
+    const opt={cache:"no-store",signal:controller.signal,headers:authHeaders()};
+    let res=await fetch(id ? "/api/overview?"+new URLSearchParams({numberId:id}) : "/api/overview",opt);
+    const lostSelection = res.status===404 && !!id;
+    if (lostSelection) {
+      if (run!==serial) return;
+      res=await fetch("/api/overview",opt);
+    }
+    const d=await res.json();
+    if (run!==serial) return;
+    if(!res.ok && state.desktop && (res.status===403 || (res.status===409 && ["SESSION_REQUIRED","SESSION_CHANGED"].includes(d?.code)) || d?.mode==="setup")){
+      dropSnapshot();state.sessionMode="setup";state.pane=true;
+      state.restoreError=res.status===403?"本机授权已失效，请从应用重新打开。":"连接状态已改变或号码不可用。请重新连接，不再展示之前的记录。";render();return false;
+    }
+    if(!res.ok) throw new Error(typeof d.error==="string"? d.error : "无法读取号码数据，请稍后重试。");
+    if(!d || !["demo","live"].includes(d.mode) || !Array.isArray(d.numbers) || !Array.isArray(d.messages) || !Array.isArray(d.calls)) throw new Error("服务返回的数据格式不正确。");
+    if (state.selected !== (d.selectedNumberId||"") || state.data?.mode !== d.mode) {
+      state.reveal.messages = false; state.reveal.calls = false;
+    }
+    state.data=d; state.selected=d.selectedNumberId||"";markAccess();
+    if (lostSelection) state.notice="原号码不在当前清单中，已重置选择。";
+    return true;
+  } catch(e) {
+    if(run!==serial) return;
+    state.error=e?.name==="AbortError" ? "获取超时，请稍后重试。" : (e instanceof SyntaxError || e instanceof TypeError ? "无法连接本地服务，请确认管理台仍在运行。" : "读取失败：" + e.message);
+    if (id && state.selected && id !== state.selected) state.notice="切换号码失败，仍显示之前选中的号码。";
+    return false;
+  } finally {
+    clearTimeout(timeout);
+    if(run===serial){ state.busy=false;render(); }
+  }
+}
+document.querySelectorAll(".nav [data-view]").forEach(button => button.addEventListener("click",()=>go(button.dataset.view)));
+byId("skip").addEventListener("click",event=>{event.preventDefault();byId("main").focus();});
+byId("refresh").addEventListener("click",()=>{if (!state.busy&&!state.booting) state.statusUnknown?boot():refresh();});
+byId("account").addEventListener("click",()=>{if(state.sessionMode==="live")changeSession("setup");else beginConnect();});
+byId("leave-demo").addEventListener("click",()=>changeSession("setup"));
+byId("quit-app").addEventListener("click",async()=>{
+  if(!state.desktop || !capability || state.mutating) return;
+  const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),10000);
+  state.mutating=true;render();
+  try {
+    const r=await fetch("/api/quit",{method:"POST",headers:authHeaders(),cache:"no-store",signal:controller.signal,referrerPolicy:"same-origin"});
+    if(!r.ok || !(await r.json())?.closed) throw Error();
+    dropSnapshot();byId("api-key").value="";capability="";try{window.sessionStorage?.removeItem("ap-launch");}catch{}
+    state.closed=true;render();byId("view-title").focus?.();
+  } catch {state.restoreError="未能确认应用已退出，请重试。"; if(!state.pane)state.error=state.restoreError;}
+  finally{clearTimeout(timer);state.mutating=false;render();}
+});
+byId("try-demo").addEventListener("click",()=>changeSession("demo"));
+byId("connect-form").addEventListener("submit",event=>{event.preventDefault();changeSession("live");});
+window.addEventListener("pagehide",()=>{byId("api-key").value="";});
+const start = window.location.hash.slice(1);
+if(Object.hasOwn(headings,start)) state.view=start;
+boot();

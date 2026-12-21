@@ -1,0 +1,17 @@
+{
+  "name": "agentphone-cn",
+  "version": "1.0.0",
+  "productName": "Xiaosi-AgentPhone 号码管理台",
+  "private": true,
+  "type": "module",
+  "description": "本机运行的 AgentPhone 中文只读管理台",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "main": "desktop/electron/main.mjs",
+  "license": "MIT"
+}

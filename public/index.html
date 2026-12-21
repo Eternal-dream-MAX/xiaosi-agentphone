@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>Xiaosi-AgentPhone 号码管理台</title>
+  <link rel="icon" type="image/svg+xml" href="/brand-mark.svg">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" id="skip" href="#main">跳到内容</a>
+  <div class="shell">
+    <aside class="sidebar" aria-label="管理台">
+      <a class="brand" href="#overview" aria-label="Xiaosi-AgentPhone 号码管理台：返回总览">
+        <img class="brand-mark" src="/brand-mark.svg" alt="" width="40" height="40">
+        <span class="brand-name"><b>Xiaosi-<wbr>AgentPhone</b> <small>号码管理台</small></span>
+      </a>
+      <div class="nav-caption" aria-hidden="true"><span>工作区</span><i></i></div>
+      <nav class="nav" aria-label="主要导航">
+        <button type="button" data-view="overview" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>总览</button>
+        <button type="button" data-view="numbers"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6.5" y="2.7" width="11" height="18.6" rx="2.6"/><path d="M10 18h4"/></svg>号码</button>
+        <button type="button" data-view="messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8m-8 3h5"/></svg>短信</button>
+        <button type="button" data-view="calls"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4H4v3c0 7 6 13 13 13h3v-4l-4-2-2 2c-2.7-1.3-4.7-3.3-6-6l2-2-2-4H7Z"/></svg>通话</button>
+        <button type="button" data-view="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V4m0 16h16M9 16v-5m5 5V7m5 9v-8"/></svg>用量</button>
+      </nav>
+      <div class="sidebar-foot"><span class="rail-rule" aria-hidden="true"></span><a href="https://agentphone.ai/dashboard" target="_blank" rel="noopener noreferrer" aria-label="打开官方后台（在浏览器中打开）">打开官方后台 <span aria-hidden="true">↗</span></a><small>充值、账单与自动充值</small></div>
+    </aside>
+    <main id="main" class="main" tabindex="-1">
+      <header class="main-head">
+        <div class="head-copy"><div class="eyebrow"><span class="index-mark" aria-hidden="true"></span>个人通信工作台</div><h1 id="view-title" tabindex="-1">号码总览</h1></div>
+        <div class="head-actions">
+          <span class="mode-badge" id="mode" data-mode="loading"><span class="status-dot" aria-hidden="true"></span><span id="mode-label">正在连接</span></span>
+          <button type="button" class="button acct" id="account" hidden>连接账号</button>
+          <button type="button" class="button refresh" id="refresh" title="刷新数据"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 8.8A8 8 0 1 0 20 14m-.5-5.2V4m0 4.8h-5"/></svg><span>刷新</span></button>
+        </div>
+      </header>
+      <div class="context-line"><p id="context" role="status" aria-live="polite">正在获取数据…</p><span id="updated"></span></div>
+      <p id="error" role="alert" class="error" hidden></p>
+      <section id="connect-panel" class="connect-grid" aria-labelledby="connect-title" hidden>
+        <div class="connect-cover">
+          <div class="cover-overline"><span class="signal-icon" aria-hidden="true"><i></i><i></i><i></i><i></i></span> 账号连接</div>
+          <h2 id="connect-title" tabindex="-1">连接你的<br>AgentPhone 号码</h2>
+          <p>在这里查短信、看来电。账单和充值仍交给官方后台。</p>
+          <svg class="route-art" viewBox="0 0 360 115" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="1.3"><path d="M-14 95H45q10 0 20-10l31-31q9-9 20-9h34q12 0 22 10l16 16q10 10 22 10h57q12 0 20-9l47-47q10-10 22-10h38"/><path d="M-14 105H49q12 0 23-11l31-31q8-8 17-8h26q10 0 18 8l17 17q12 12 26 12h65q12 0 22-10l45-45q12-12 24-12h31"/><path d="M-14 85H42q8 0 17-9l30-30q11-11 25-11h39q16 0 27 11l16 16q8 8 18 8h51q8 0 15-7l49-49q11-11 26-11h39"/></g><g stroke="currentColor" stroke-width="2"><circle cx="122" cy="45" r="4" fill="#e0efff"/><circle cx="225" cy="81" r="4" fill="#e0efff"/></g></svg>
+        </div>
+        <div class="connect-form">
+          <h3>首次连接</h3>
+          <div class="step"><span class="step-num">01</span><div><h4>去官方后台取密钥</h4><p>在浏览器打开官方设置，用注册号码时的邮箱登录。验证码只在官网输入，在 Settings（设置）获取 API Key。</p><a href="https://agentphone.ai/settings" target="_blank" rel="noopener noreferrer" aria-label="打开官方设置（在浏览器中打开）">打开官方设置 <span aria-hidden="true">↗</span></a></div></div>
+          <div class="step"><span class="step-num">02</span><div><h4><label for="api-key">粘贴 API Key</label></h4><p id="key-hint">不是邮箱密码，也不是验证码。密钥仅供本次连接使用，退出应用后需重新输入。</p></div></div>
+          <form id="connect-form" method="post" autocomplete="off">
+            <input id="api-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="key-hint" placeholder="在这台电脑上粘贴密钥" required>
+            <p id="connect-error" role="alert" hidden></p>
+            <div class="connect-actions"><button id="connect-submit" type="submit" class="button primary">连接我的号码 <span aria-hidden="true">→</span></button><button type="button" class="button plain" id="try-demo">先看演示</button></div>
+          </form>
+          <p class="session-note"><i aria-hidden="true"></i> 不用另注册，不会为你购买或释放号码。</p>
+        </div>
+      </section>
+      <section aria-label="号码工作区内容" id="content" aria-busy="true"><div class="placeholder">正在读取，请稍候…</div></section>
+      <details class="setup-guide" id="setup-guide" hidden>
+        <summary><strong id="setup-title">连接自己的号码</strong></summary>
+        <div class="setup-body">
+          <ol>
+            <li><strong>从官方后台获取密钥</strong><span>登录 <a href="https://agentphone.ai/dashboard" target="_blank" rel="noopener noreferrer">AgentPhone 后台 ↗</a>，打开要管理的项目并复制 API 密钥。</span></li>
+            <li><strong>在自己的电脑上重启管理台</strong><span>在启动管理台的终端按 Ctrl+C。macOS 双击仓库里的 <code>打开中文管理台.command</code>；其他系统见仓库 README 的「其他系统或终端启动」。</span></li>
+            <li><strong>只在终端输入密钥</strong><span>按启动提示操作，粘贴时不会显示字符。重新打开本机页面或点「刷新」，核对顶部的实号同步状态。</span></li>
+          </ol>
+          <p>源码启动时请按终端提示操作；不要把密钥发到聊天或 GitHub。离开时关闭本地服务；本页不会保存通信记录。</p>
+        </div>
+      </details>
+      <footer class="footer"><span><i aria-hidden="true"></i> 本地只读管理台</span><p>不会发送短信、拨号或扣款。</p><button type="button" class="text-button" id="leave-demo" hidden>退出演示</button><button type="button" class="text-button" id="quit-app" hidden>退出应用</button></footer>
+    </main>
+  </div>
+  <noscript><p>请启用 JavaScript 使用号码管理台。</p></noscript>
+</body>
+</html>

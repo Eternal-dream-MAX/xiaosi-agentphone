@@ -1,0 +1,219 @@
+// Tests the shipped script over actual loopback HTTP. This small DOM fixture tests
+// event wiring and generated content, not browser layout, AT, or keyboard synthesis.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import vm from 'node:vm';
+import { createApp } from '../server.mjs';
+
+const asset = name => readFile(new URL('../public/' + name, import.meta.url), 'utf8');
+const [html, js, css] = await Promise.all(['index.html','app.js','styles.css'].map(asset));
+const routes = ['overview','numbers','messages','calls','usage'];
+class Element {
+  constructor(tag = '', owner) {
+    Object.assign(this, {tag, owner, children:[], attrs:{}, dataset:{}, listeners:{}, txt:'', value:'', hidden:false});
+  }
+  set textContent(x) { this.txt = String(x); this.children = []; }
+  get textContent() { return this.txt + this.children.map(x => x.textContent).join(''); }
+  append(...children) {
+    for (const child of children) {
+      child.parent = this;
+      this.children.push(child);
+      if (this.tag === 'select' && this.children.length === 1) this.value = child.value;
+    }
+  }
+  replaceChildren(...children) { this.textContent = ''; this.append(...children); }
+  all(check) { return this.children.flatMap(c => [...(check(c) ? [c] : []), ...c.all(check)]); }
+  querySelector(s) { return this.all(c => '.'+c.className === s)[0]; }
+  setAttribute(k,v) { this.attrs[k]=String(v); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  addEventListener(k,fn) { (this.listeners[k] ??= []).push(fn); }
+  async fire(k,event={}) { for(const fn of this.listeners[k]||[]) await fn(event); }
+  focus() { this.owner.activeElement=this; }
+  remove() { this.parent.children=this.parent.children.filter(e=>e!==this); }
+}
+async function wait(check) {
+  const until=Date.now()+2500;
+  while (!check()) { if(Date.now()>until) throw Error('Timed out waiting for UI'); await new Promise(r=>setTimeout(r,10)); }
+}
+async function app(t, desktop=false) {
+  const launch='test-launch-capability-only-000000000000000';
+  let fetchCount=0;
+  const fetchImpl=async(url,opts)=>{
+    if(!desktop) throw Error('Unexpected external request in demo');
+    fetchCount++;
+    if(opts.headers.Authorization!=='Bearer desktop-fixture-key') return Response.json({}, {status:401});
+    if(new URL(url).pathname==='/v1/numbers') return Response.json({data:[{id:'desk_fixture',phoneNumber:'+12025550147',status:'active'}]});
+    if(new URL(url).pathname==='/v1/usage') return Response.json({stats:{callsLast30d:0}});
+    return Response.json({data:[]});
+  };
+  const server=createApp({apiKey:'',fetchImpl,...(desktop?{desktopSession:launch}:{})});
+  server.listen(0,'127.0.0.1'); await once(server,'listening');
+  t.after(async()=>{ await new Promise(resolve=>server.close(resolve)); });
+  const base='http://127.0.0.1:'+server.address().port;
+  const document={}; const e=tag=>new Element(tag,document);
+  const ids=Object.fromEntries([...html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"/gi)].map(m=>[m[2],e(m[1])]));
+  const nav=[...html.matchAll(/<button\b[^>]*\bdata-view="([^"]+)"[^>]*>/gi)].map(m=>Object.assign(e('button'),{dataset:{view:m[1]}}));
+  assert.deepEqual(nav.map(n=>n.dataset.view),routes,'the native navigation must expose all five views');
+  Object.assign(document, {createElement:e,createTextNode:s=>Object.assign(e('text'),{textContent:s}),getElementById:k=>ids[k],querySelectorAll:()=>nav});
+  let hash=desktop?'#session='+launch:'', hashChanged;
+  const memory=new Map();
+  const window={location:{pathname:'/',search:''}, history:{replaceState:(_,__,path)=>{hash=new URL(path,base).hash;}},
+    sessionStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)}, addEventListener:(key,fn)=>{if(key==='hashchange') hashChanged=fn;}};
+  Object.defineProperty(window.location,'hash',{get:()=>hash,set:value=>{ hash='#'+String(value).replace(/^#/,''); hashChanged?.(); }});
+  let copied='', intercept=null;
+  const requests=[];
+  const fetchUI=async (route,opts={})=>{
+    assert.equal(new URL(route,base).origin,base);
+    if(!desktop) assert.equal(opts.method || 'GET','GET');
+    else {
+      assert.equal(opts.headers['X-AP-Session'],launch);
+      if(opts.method && opts.method!=='GET'){
+        assert.equal(opts.referrerPolicy,'same-origin');
+        opts={...opts,headers:{...opts.headers,Origin:base}}; // UA's same-origin mutation header
+      }
+    }
+    requests.push(route);
+    return (intercept && await intercept(route)) || fetch(new URL(route,base),opts);
+  };
+  vm.runInNewContext(js,{document,window,fetch:fetchUI,navigator:{clipboard:{writeText:async x=>{ copied=x; }}},Intl,URLSearchParams,AbortController,SyntaxError,TypeError,setTimeout:(...args)=>setTimeout(...args).unref(),clearTimeout},{filename:'public/app.js'});
+  await wait(()=>ids.mode.dataset.mode===(desktop?'setup':'demo'));
+  const content=ids.content;
+  const find=(predicate)=>{const node=content.all(predicate)[0]; assert.ok(node,'expected rendered control'); return node;};
+  const label=x=>find(n=>n.attrs['aria-label']===x);
+  const button=x=>find(n=>n.tag==='button' && n.textContent===x);
+  const go=async v=>{await nav.find(x=>x.dataset.view===v).fire('click');assert.equal(nav.find(x=>x.attrs['aria-current']==='page')?.dataset.view,v);};
+  return {base,ids,content,document,requests,go,find,label,button,memory,window,fetchCount:()=>fetchCount,copy:()=>copied, next:fn=>{intercept=fn;}, refresh:async()=>{await ids.refresh.fire('click'); await wait(()=>ids.content.attrs['aria-busy']==='false');}};
+}
+
+test('five views, active navigation and skip focus, read-only billing exit and safe demo connection',async t=>{
+  const a=await app(t);
+  assert.equal(a.ids['setup-guide'].hidden,false);
+  assert.match(a.ids['setup-title'].textContent,/连接|实号/);
+  assert.match(a.ids.context.textContent,/虚构|演示/);
+  assert.equal(a.find(n=>n.className==='phone').textContent,'+1 (202) 555-0146','local display formats the owned number');
+  assert.match(a.content.textContent,/最近通信/);
+  const recent=a.find(n=>n.className==='recent-list');
+  assert.equal(recent.children.length,3,'overview shows up to three recent records');
+  const times=recent.all(n=>n.tag==='time').map(n=>Date.parse(n.dateTime));
+  assert.equal(times.length,3); assert.ok(times.every(Number.isFinite)); assert.deepEqual(times,[...times].sort((a,b)=>b-a));
+  const peers=recent.all(n=>n.className==='recent-peer');
+  assert.equal(peers.length,3);
+  for(const peer of peers) assert.match(peer.textContent,/^•••• \d{4}$/,'peers stay masked on overview');
+  assert.doesNotMatch(recent.textContent,/TEST 123|这是一条演示短信|\+1|555[- ]?0118/,'overview must not surface SMS bodies or full peer numbers');
+  await a.button('复制号码').fire('click'); assert.equal(a.copy(),'+12025550146');
+  for (const v of routes.slice(1)) {
+    await a.go(v); assert.equal(a.document.activeElement,a.ids['view-title']); assert.ok(a.content.textContent.length>10);
+  }
+  assert.match(a.content.textContent,/不是账单金额/);
+  for(const link of a.content.all(el=>el.tag==='a')){
+    assert.equal(new URL(link.href).protocol,'https:'); assert.ok(['agentphone.ai','docs.agentphone.ai'].includes(new URL(link.href).hostname)); assert.match(link.rel,/noreferrer/); assert.match(link.attrs['aria-label'],/在浏览器中打开/);
+  }
+  let prevented=false;
+  await a.ids.skip.fire('click',{preventDefault(){prevented=true;}});
+  assert.equal(prevented,true); assert.equal(a.document.activeElement,a.ids.main);
+  assert.match(html,/<html lang="zh-CN">/); assert.match(html,/id="(?:main|view-title)"[^>]*tabindex="-1"/); assert.match(html,/<details[^>]*id="setup-guide"/);
+  assert.match(html,/<section[^>]*id="connect-panel"[^>]*hidden/);
+  assert.match(html,/href="https:\/\/agentphone\.ai\/settings"[^>]*target="_blank"[^>]*aria-label="打开官方设置（在浏览器中打开）"/);
+  assert.doesNotMatch(js,/关闭这个标签页|在 Mac 上重新打开/);
+  assert.match(html,/<input[^>]*id="api-key"[^>]*type="password"[^>]*autocomplete="off"/);
+  assert.doesNotMatch(html,/<input[^>]+type="email"|<input[^>]+id="api-key"[^>]*name=/i);
+  assert.doesNotMatch(js,/\b(?:localStorage|indexedDB|sendBeacon|WebSocket)\b/);
+  assert.deepEqual([...js.matchAll(/sessionStorage\?\.setItem\(([^)]+)\)/g)].map(m=>m[1]),['"ap-launch",launch'],'only the local launch capability may be saved in the tab');
+  for(const m of html.matchAll(/<(?:script|img|iframe)\b[^>]*\bsrc="([^"]+)"/gi)) assert.match(m[1],/^\/(?!\/)/);
+  assert.match(html,/<title>Xiaosi-AgentPhone 号码管理台<\/title>/);
+  assert.match(html,/<a class="brand" href="#overview"[^>]*aria-label="Xiaosi-AgentPhone 号码管理台：返回总览"/);
+  assert.match(html,/<link rel="icon" type="image\/svg\+xml" href="\/brand-mark\.svg"/);
+  const logo=await fetch(a.base+'/brand-mark.svg');
+  assert.equal(logo.status,200);
+  assert.match(logo.headers.get('content-type'),/^image\/svg\+xml/);
+  assert.equal(await logo.text(),await asset('brand-mark.svg'));
+  const home=await fetch(a.base); assert.equal(home.headers.get('cache-control'),'no-store');
+  assert.match(home.headers.get('content-security-policy')||'',/connect-src 'self'/);
+});
+
+test('SMS privacy, directional local search, empty state, clear filters, calls and number selection',async t=>{
+  const a=await app(t); await a.go('messages');
+  const rows=()=>a.content.all(n=>n.className==='entry').length;
+  const visiblePeer=/555-0118|5550118/;
+  assert.equal(rows(),3); assert.doesNotMatch(a.content.textContent,/TEST 123/); assert.doesNotMatch(a.content.textContent,visiblePeer);
+  const reveal=a.button('显示对方号码'); await reveal.fire('click'); assert.equal(a.find(n=>n.tag==='h3').textContent,'+1 (202) 555-0118');
+  await reveal.fire('click'); assert.doesNotMatch(a.content.textContent,visiblePeer); assert.equal(a.find(n=>n.tag==='h3').textContent,'•••• 0118');
+  const details=a.find(e=>e.tag==='details'); details.open=true; await details.fire('toggle');
+  assert.match(a.content.textContent,/TEST 123/); details.open=false; await details.fire('toggle');
+  assert.doesNotMatch(a.content.textContent,/TEST 123/);
+  const dir=a.label('筛选通信方向'), search=a.label('搜索号码或短信内容'); const initialRequests=a.requests.length;
+  search.value='test 123'; await search.fire('input'); assert.equal(rows(),1); assert.doesNotMatch(a.content.textContent,/TEST 123/);
+  search.value=''; await search.fire('input');
+  dir.value='outbound'; await dir.fire('change'); assert.equal(rows(),1);
+  search.value='0107'; await search.fire('input'); assert.equal(rows(),0); assert.match(a.content.textContent,/没有匹配/);
+  await a.button('清除筛选').fire('click'); assert.equal(rows(),3);
+  assert.equal(a.document.activeElement,search); assert.equal(a.requests.length, initialRequests);
+  const number=a.label('选择号码'); number.value='demo_second'; await number.fire('change');
+  assert.match(a.content.textContent,/暂无短信/);
+  a.next(path=>path.includes('demo_second') ? Response.json({error:'fixture'},{status:404}):null);
+  await a.refresh(); assert.match(a.ids.context.textContent,/重置选择/); assert.equal(rows(),3);
+  await a.go('calls'); assert.match(a.content.textContent,/58 秒/);
+  await a.go('numbers'); assert.match(a.content.textContent,/下次续期/);
+  await a.button('查看短信').fire('click'); assert.equal(a.ids['view-title'].textContent,'短信记录'); assert.equal(a.document.activeElement,a.ids['view-title']);
+});
+
+test('stale demo vs real read failure and reconnect; long private strings render as text only',async t=>{
+  const a=await app(t);
+  a.next(()=>Response.json({error:'fixture: unavailable'},{status:503}));
+  await a.refresh(); assert.equal(a.ids.mode.dataset.mode,'stale'); assert.match(a.ids.context.textContent,/演示/); assert.equal(a.ids.error.hidden,false);
+  const demo=await (await fetch(a.base+'/api/overview')).json();
+  const live={...demo,mode:'live',numbers:[{id:'fixture',phoneNumber:'不间断名称'.repeat(30)}],selectedNumberId:'fixture',messages:[{from:'LONGSENDER'.repeat(30),direction:'inbound',body:'长正文'.repeat(150)+'<b>SYNTHETIC</b>'}],calls:[],errors:{},warnings:{}};
+  // Local transport fixture only: a live-mode label is not proof of a real account sync.
+  a.next(()=>Response.json(live)); await a.refresh();
+  assert.equal(a.ids.mode.dataset.mode,'live'); assert.equal(a.ids.error.hidden,true); assert.equal(a.ids['setup-guide'].hidden,true);
+  await a.go('messages'); assert.doesNotMatch(a.content.textContent,/LONGSENDER|SYNTHETIC/);
+  await a.button('显示对方号码').fire('click'); assert.match(a.content.textContent,/LONGSENDER/);
+  const details=a.find(n=>n.tag==='details'); details.open=true; await details.fire('toggle');
+  const body=a.find(n=>n.className==='message-text'); assert.match(body.textContent,/<b>SYNTHETIC<\/b>/); assert.equal(body.children.length,0);
+  a.next(()=>Response.json({...live,errors:{messages:'短信读取失败'}})); await a.refresh();
+  assert.equal(a.ids.mode.dataset.mode,'partial'); assert.match(a.ids.context.textContent,/短信/); assert.match(a.content.textContent,/暂时无法读取/);
+  a.next(()=>Response.json({...live,numbers:[],selectedNumberId:null,usage:null,errors:{numbers:'未授权',usage:'未授权'}})); await a.refresh();
+  assert.equal(a.ids.mode.dataset.mode,'error'); assert.equal(a.ids['setup-guide'].hidden,false); assert.doesNotMatch(a.ids.context.textContent,/演示/);
+  a.next(()=>Response.json(live)); await a.refresh(); assert.equal(a.ids.mode.dataset.mode,'live');
+  assert.doesNotMatch(a.content.textContent,/LONGSENDER|SYNTHETIC/,'switching number resets disclosure');
+});
+
+test('static reflow safeguards for 320/390px: not a browser screenshot or WCAG audit',()=>{
+  for(const width of [320,390]) {
+    const blocks=[...css.matchAll(/@media\s*\(\s*max-width\s*:\s*(\d+)px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)].filter(m=>width<=Number(m[1])).map(m=>m[2]).join('\n');
+    assert.match(blocks,/\.shell\s*\{[^}]*display\s*:\s*block/);
+    assert.match(blocks,/repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+    assert.match(blocks,/min-height\s*:\s*44px/);
+  }
+  for(const selector of ['.entry h3','.message-text','.phone']) {
+    const rule=css.split('}').find(r=>r.includes(selector+'{'));
+    assert.match(rule||'',/overflow-wrap\s*:\s*anywhere/);
+  }
+});
+
+test('desktop onboarding: tab token only, opt-in demo, fixture login, disconnect and quit',async t=>{
+  const a=await app(t,true),i=a.ids;
+  assert.deepEqual(a.requests,['/api/status']);assert.equal(i['connect-panel'].hidden,false);
+  assert.equal(a.window.location.hash,'');assert.equal(a.memory.size,1);assert.equal(a.fetchCount(),0);
+  const click=async id=>i[id].fire('click');
+  const mode=m=>wait(()=>i.mode.dataset.mode===m);
+  await click('try-demo');await mode('demo');await wait(()=>i['connect-panel'].hidden);assert.equal(a.fetchCount(),0);
+  await click('account');i['api-key'].value='rejected-fixture';await i['connect-form'].fire('submit',{preventDefault(){}});
+  await wait(()=>!i['connect-error'].hidden);assert.equal(i['api-key'].value,'');
+  assert.doesNotMatch(i['connect-error'].textContent,/rejected-fixture/);
+  i['api-key'].value='desktop-fixture-key';await i['connect-form'].fire('submit',{preventDefault(){}});
+  await mode('live');assert.match(a.content.textContent,/555-0147/);assert.equal(i['api-key'].value,'');
+  assert.equal(a.memory.size,1);assert.doesNotMatch(JSON.stringify([...a.memory]),/fixture-key/);
+  // An incomplete business selection is not an expired session.
+  a.next(()=>Response.json({error:'号码清单不完整'}, {status:409}));await a.refresh();
+  assert.equal(i.mode.dataset.mode,'stale');assert.equal(i['connect-panel'].hidden,true);
+  a.next(()=>Response.json({code:'SESSION_CHANGED',error:'本机连接状态已改变'}, {status:409}));await a.refresh();
+  assert.equal(i['connect-panel'].hidden,false);assert.doesNotMatch(a.content.textContent,/555-0147/);
+  a.next(null);i['api-key'].value='desktop-fixture-key';await i['connect-form'].fire('submit',{preventDefault(){}});
+  await mode('live');await click('account');await wait(()=>i['connect-panel'].hidden===false&&i['connect-submit'].disabled===false);
+  assert.doesNotMatch(a.content.textContent,/555-0147/);await click('quit-app');
+  await wait(()=>i['view-title'].textContent==='应用已退出');assert.equal(a.memory.size,0);
+  assert.match(i.context.textContent,/可以关闭此窗口/);assert.match(a.content.textContent,/重新打开 Xiaosi-AgentPhone 号码管理台/);
+});

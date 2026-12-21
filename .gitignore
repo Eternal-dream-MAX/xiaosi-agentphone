@@ -1,0 +1,14 @@
+.env
+.env.*
+*.log
+*.pem
+*.key
+node_modules/
+.DS_Store
+coverage/
+dist/
+*.zip
+*.p12
+*.pfx
+*.p8
+__pycache__/
