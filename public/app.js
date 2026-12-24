@@ -3,7 +3,7 @@
 const byId = id => document.getElementById(id);
 const CONTENT = byId("content");
 const modeLabel = byId("mode-label");
-const headings = {overview:"号码总览",numbers:"我的号码",messages:"短信记录",calls:"通话记录",usage:"项目用量"};
+const headings = {overview:"号码总览",numbers:"我的号码",messages:"短信记录",calls:"通话记录",usage:"项目用量",settings:"账号设置"};
 const directionLabels = { inbound: "收到", incoming: "收到", outbound: "发出", outgoing: "发出", web: "网页通话" };
 const statusLabels = {
   active: ["使用中","good"], enabled: ["已启用","good"], disabled: ["未启用","warn"],
@@ -37,8 +37,17 @@ Object.assign(state,{desktop:false,sessionMode:"",pane:false,mutating:false,rest
 const authHeaders=()=>capability ? {"X-AP-Session":capability} : {};
 function dropSnapshot() {
   ++sessionRevision;clearTimeout(expiryTimer);++serial; activeRequest?.abort(); state.data=null; state.selected=""; state.error=""; state.notice=""; state.busy=false;
-  clearComposer(); state.unresolvedOutbound=null;
+  clearComposer(); state.unresolvedOutbound=null;settingsUI.reset();
   state.directions={messages:"all",calls:"all"}; state.query={messages:"",calls:""}; state.reveal={messages:false,calls:false};
+}
+const workspaceOK=d=>!!d && (d.scopeId===null||(typeof d.scopeId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(d.scopeId)))&&typeof d.workspaceVersion==="string"&&/^[a-f0-9]{32}$/.test(d.workspaceVersion);
+const sameWorkspace=(a,b)=>workspaceOK(a)&&workspaceOK(b)&&a.scopeId===b.scopeId&&a.workspaceVersion===b.workspaceVersion;
+function clearWorkspaceInputs(){
+  clearComposer();state.directions={messages:"all",calls:"all"};state.query={messages:"",calls:""};state.reveal={messages:false,calls:false};
+}
+function invalidateWorkspaceScope(){
+  ++serial;activeRequest?.abort();state.data=null;state.selected="";state.error="";state.notice="";state.busy=false;
+  clearWorkspaceInputs(); // Unresolved paid-action reminders remain generic and require reconciliation.
 }
 function accountView() {
   const shown=state.desktop && state.pane;
@@ -106,7 +115,7 @@ async function boot() {
       state.sessionMode="setup"; render(); return;
     }
     state.sessionMode=out.mode; state.pane=state.desktop&&out.mode==="setup";
-    render(); if(!state.pane) await refresh("");
+    render(); if(!state.pane){await refresh("");if(state.view==="settings")await settingsUI.load();}
   } catch {state.booting=false; state.statusUnknown=true; state.error="无法确认本机服务状态。请重新打开应用，或点刷新重试。";render();}
   finally {clearTimeout(timeout);}
 }
@@ -126,7 +135,13 @@ async function checkReturning(){
     const res=await fetch("/api/status",{headers:authHeaders(),cache:"no-store",signal:controller.signal});
     const out=await res.json();
     if(rev!==sessionRevision || state.mutating || state.closed)return;
-    if(res.ok && out?.mode==="live")return;
+    if(res.ok && out?.mode==="live" && workspaceOK(out)){
+      if(state.data && !sameWorkspace(state.data,out)){
+        settingsUI.leave();invalidateWorkspaceScope();render();await refresh("");
+        if(state.view==="settings")await settingsUI.load();
+      }
+      return;
+    }
     dropSnapshot();state.sessionMode="setup";state.pane=true;state.restoreError="上次连接已结束，请重新连接。";render();
   }catch{
     if(rev===sessionRevision&&!state.mutating&&!state.closed){dropSnapshot();state.sessionMode="setup";state.pane=true;state.restoreError="无法确认连接，已隐藏原先的记录。请重新连接。";render();}
@@ -456,7 +471,7 @@ state.unresolvedOutbound=null;
 state.actionBusy=false;
 function clearComposer(){state.composer=emptyComposer();}
 function canCommunicate(d){
-  return !!d?.selectedNumberId && !d.errors?.numbers && !state.error && !state.busy &&
+  return workspaceOK(d) && !!d.selectedNumberId && !d.errors?.numbers && !state.error && !state.busy &&
     (d.mode==="demo" || (d.mode==="live" && state.desktop && !!capability));
 }
 function actionButton(label, className="button"){
@@ -477,28 +492,34 @@ async function outboundFetch(path,input){
 }
 async function prepareCommunication(draft){
   if(state.actionBusy || state.unresolvedOutbound || !canCommunicate(state.data))return;
-  const rev=sessionRevision,c=state.composer;
+  const rev=sessionRevision,c=state.composer,account=state.data,from=normalizedNumber(account.numbers.find(n=>n.id===draft.numberId)?.phoneNumber);
+  if(!from)return;
   state.actionBusy=true;c.review=null;c.note="正在确认所选号码与通信能力…";render();
   try{
-    const out=await outboundFetch("prepare",draft);
+    const out=await outboundFetch("prepare",{...draft,expectedScopeId:account.scopeId,expectedWorkspaceVersion:account.workspaceVersion});
     if(rev!==sessionRevision||c!==state.composer)return;
-    if(!out?.token||!out.preview||!normalizedNumber(out.preview.from)||out.mode!==state.data?.mode||out.preview.numberId!==state.selected||out.preview.kind!==draft.kind||
+    if(!out?.token||!out.preview||!sameWorkspace(account,state.data)||!sameWorkspace(account,out)||!sameWorkspace(account,out.preview)||normalizedNumber(out.preview.from)!==from||out.mode!==state.data?.mode||out.preview.numberId!==state.selected||out.preview.kind!==draft.kind||
       (draft.kind==="end" ? out.preview.callId!==draft.callId : out.preview.to!==normalizedNumber(draft.to))||
       (draft.kind==="sms"&&out.preview.body!==draft.body))throw Error("本机预览与待确认内容不一致，未执行。");
     c.review=out;c.note="请核对下面的完整内容，然后确认。";
-  }catch(e){if(c===state.composer)c.note=e?.code?e.message:"未能完成预览，未发送或拨号。请检查连接。";}
+  }catch(e){
+    if(c===state.composer && e?.code==="SESSION_CHANGED"){
+      settingsUI.leave();invalidateWorkspaceScope();state.actionBusy=false;await refresh("");
+      state.notice="工作范围已改变，旧草稿已清除。请核对新范围后重新编辑。";
+    }else if(c===state.composer)c.note=e?.code?e.message:"未能完成预览，未发送或拨号。请检查连接。";
+  }
   finally{state.actionBusy=false;render(); if(c.review) CONTENT.querySelector(".confirm-outbound")?.focus();}
 }
 async function commitCommunication(){
   const c=state.composer, review=c.review;
-  if(!review||state.actionBusy||state.unresolvedOutbound||!canCommunicate(state.data))return;
+  if(!review||state.actionBusy||state.unresolvedOutbound||!canCommunicate(state.data)||!sameWorkspace(state.data,review.preview))return;
   const rev=sessionRevision, kind=review.preview.kind;
   c.review=null;state.actionBusy=true;c.note="正在提交，禁止重复操作…";render();
   let refreshNeeded=false;
   try{
     const result=await outboundFetch("commit",{token:review.token});
     if(rev!==sessionRevision||c!==state.composer)return;
-    if(result?.accepted!==true||result.mode!==review.mode||result.kind!==kind||typeof result.id!=="string")throw Error("未确认");
+    if(result?.accepted!==true||!sameWorkspace(review.preview,result)||!sameWorkspace(state.data,result)||result.mode!==review.mode||result.kind!==kind||typeof result.id!=="string")throw Error("未确认");
     const demo=result.mode==="demo", prefix=demo?"演示：未发起真实通信。":"官方已受理请求，";
     const outcome=status(result.status)?.textContent;
     c.note=prefix+(kind==="sms"?"短信最终送达请查看记录。":kind==="call"?"外呼不代表已接听；刷新记录可查询状态或结束外呼。":"结束请求已受理，不代表通话已结束。")+(outcome?" 当前状态："+outcome+"。":"");
@@ -533,7 +554,7 @@ function renderCompose(d,key){
   if(c.note){const note=el("p","compose-feedback",c.note);note.setAttribute("role","status");p.append(note);}
   if(state.unresolvedOutbound){
     const kindLabel={sms:"短信发送",call:"语音 Agent 外呼",end:"结束外呼"}[state.unresolvedOutbound.kind];
-    const warning=el("p","compose-feedback",kindLabel+"结果未确认，可能已执行。请先核对官方记录；没有记录也不代表未执行。继续后发起的是新的操作，可能再次计费。");
+    const warning=el("p","compose-feedback",kindLabel+"结果未确认，可能已执行。请先在刚才发起操作的账号中核对官方记录；没有记录也不代表未执行。继续后发起的是新的操作，可能再次计费。");
     warning.setAttribute("role","alert");p.append(warning);
     const b=actionButton("已核对，知悉风险并继续编辑");
     b.disabled=state.actionBusy||state.busy||!canCommunicate(d);
@@ -544,7 +565,7 @@ function renderCompose(d,key){
     const r=c.review.preview;
     const box=el("section","compose-review");box.setAttribute("aria-label","确认通信内容");
     box.append(el("h3",null,d.mode==="demo"?"确认演示操作":r.kind==="end"?"确认结束外呼":r.kind==="sms"?"确认发送短信":"确认语音 Agent 外呼"),
-      el("p",null,"主叫／发件："+r.from),el("p",null,"对方号码："+r.to));
+      el("p",null,"工作范围："+settingsUI.scopeName(d.scopeId??null)),el("p",null,"主叫／发件："+r.from),el("p",null,"对方号码："+r.to));
     if(r.kind==="sms")box.append(el("pre","message-text",r.body));
     if(r.kind==="call")box.append(el("p","fine-print","由已绑定 Agent（"+r.agentId+"）按其现有配置通话，不是本人语音。"));
     box.append(el("p","fine-print",d.mode==="demo"?"不会访问运营商或产生费用。":"操作可能产生 AgentPhone 通信费用；确认后不会自动重试。预览 2 分钟内有效。"));
@@ -647,8 +668,13 @@ function render() {
   }
   else if(mode==="live") context.textContent = "已从官方接口读取 · 时间按本机时区显示";
   if (!state.busy && state.notice) context.textContent += " " + state.notice;
+  if(state.view!=="settings"&&d?.scopeId)context.textContent+=" · 当前子账号："+d.scopeId;
   if(state.unresolvedOutbound)context.textContent += " 上次通信结果未确认，请到短信或通话页核对；切换页面或刷新不会解除提醒。";
   CONTENT.setAttribute("aria-busy",String(state.busy));
+  if(state.view==="settings"){
+    CONTENT.setAttribute("aria-busy",String(settingsUI.isLoading()));
+    CONTENT.replaceChildren(settingsUI.view());return;
+  }
   if (!d) {
     CONTENT.replaceChildren(el("div","placeholder",state.busy ? "正在读取，请稍候…" : "可点击右上角刷新重试。")); return;
   }
@@ -665,10 +691,10 @@ window.addEventListener("hashchange",()=>{
   const view = window.location.hash.slice(1);
   if (!Object.hasOwn(headings,view) && view) return;
   if(state.actionBusy){window.history.replaceState(null,"",window.location.pathname+window.location.search+"#"+state.view);return;}
-  if(state.view!==(view||"overview"))clearComposer();
+  if(state.view!==(view||"overview")){clearComposer();if(state.view==="settings")settingsUI.leave();}
   state.view = view || "overview";
   render(); byId("view-title").focus?.();
-
+  if(state.view==="settings")void settingsUI.load();
 });
 async function refresh(id = state.selected) {
   if(state.actionBusy)return false;
@@ -694,6 +720,9 @@ async function refresh(id = state.selected) {
     }
     if(!res.ok) throw new Error(typeof d.error==="string"? d.error : "无法读取号码数据，请稍后重试。");
     if(!d || !["demo","live"].includes(d.mode) || !Array.isArray(d.numbers) || !Array.isArray(d.messages) || !Array.isArray(d.calls)) throw new Error("服务返回的数据格式不正确。");
+    if(state.data && (!sameWorkspace(state.data,d)||state.data.mode!==d.mode)){
+      clearWorkspaceInputs();settingsUI.observe(d);state.notice="工作范围已改变，旧草稿与显示选项已清除。";
+    }
     if (state.selected !== (d.selectedNumberId||"") || state.data?.mode !== d.mode) {
       state.reveal.messages = false; state.reveal.calls = false; clearComposer();
     }
@@ -712,7 +741,10 @@ async function refresh(id = state.selected) {
 }
 document.querySelectorAll(".nav [data-view]").forEach(button => button.addEventListener("click",()=>go(button.dataset.view)));
 byId("skip").addEventListener("click",event=>{event.preventDefault();byId("main").focus();});
-byId("refresh").addEventListener("click",()=>{if (!state.busy&&!state.booting) state.statusUnknown?boot():refresh();});
+byId("refresh").addEventListener("click",async()=>{
+  if(state.busy||state.booting||state.actionBusy)return;
+  if(state.statusUnknown)await boot();else if(state.view==="settings"){await refresh();await settingsUI.load();}else await refresh();
+});
 byId("account").addEventListener("click",()=>{if(state.sessionMode==="live")changeSession("setup");else beginConnect();});
 byId("leave-demo").addEventListener("click",()=>changeSession("setup"));
 byId("quit-app").addEventListener("click",async()=>{

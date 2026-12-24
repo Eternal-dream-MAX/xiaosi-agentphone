@@ -174,7 +174,7 @@ h3{font-size:16px;font-weight:550;line-height:1.5}
   .brand-name{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 7px}
   .brand-name b{font-size:14px}
   .nav-caption,.sidebar-foot{display:none}
-  .nav{grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin-top:6px}
+  .nav{grid-template-columns:repeat(6,minmax(0,1fr));gap:0;margin-top:6px}
   .nav button{justify-content:center;gap:5px;padding:0 2px;min-height:44px;border-radius:0;border-bottom:2px solid transparent;color:var(--muted);font-size:14px}
   .nav button[aria-current="page"]{color:var(--action);border-bottom-color:var(--action);background:transparent}
   .nav svg{width:15px;height:15px}
@@ -402,4 +402,32 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,su
 .entry-extra .button { margin-top: 8px; font-size: .86rem; }
 @media (max-width: 420px) {
   .compose-fields > .button, .compose-actions > .button { width: 100%; }
+}
+
+/* All six destinations remain reachable without horizontal scrolling at 320 CSS px. */
+.settings-page{display:grid;gap:16px}
+.settings-page .panel{margin:0;min-width:0}
+.settings-page :is(p,h3,small,strong,label,summary,a){overflow-wrap:anywhere}
+.settings-page .scope-label{font-weight:650;color:#173b69}
+.settings-page .panel-top{flex-wrap:wrap;gap:8px}
+.settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+.setting-option{padding:15px;background:#f5f9ff;border:1px solid #d0def0;border-radius:10px;min-width:0}
+.setting-option h3{margin:0;font-size:1rem}.setting-option p{margin:7px 0;color:#34506b;line-height:1.55}
+.setting-option a,.settings-page .fine-print+a{display:inline-flex;align-items:center;min-height:44px;color:#124f96}
+.settings-danger{border-color:#e4bac1;background:#fff8f9}
+.settings-edit,.settings-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.settings-edit label{display:grid;gap:5px;flex:1;min-width:min(180px,100%)}
+.settings-edit input{font:inherit;box-sizing:border-box;width:100%;padding:9px 12px;min-height:44px;border:1px solid #849bb3;border-radius:8px}
+.settings-page .button{min-height:44px}
+.settings-list,.trend-list{list-style:none;padding:0;margin:14px 0 0}
+.settings-list li{padding:12px 0;border-top:1px solid #d7e1ed;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.settings-list small{display:block}
+.settings-trend{border-top:1px solid #d7e1ed}
+.settings-trend summary{cursor:pointer;padding:12px 0;min-height:44px;box-sizing:border-box;color:#124f96}
+.trend-list li{padding:6px 0;border-bottom:1px dotted #c7d6e8}
+@media(max-width:420px){
+  .settings-actions{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+  .settings-actions .button{white-space:nowrap;min-width:0;padding-inline:4px}
+  .settings-actions a{grid-column:1/-1;display:inline-flex;align-items:center;min-height:44px}
+  .settings-edit label{flex-basis:100%}
 }

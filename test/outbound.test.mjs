@@ -52,7 +52,11 @@ async function start(t,options={}){
     return {status:r.status,data:await r.json()};
   };
   const read=async path=>{const r=await fetch(base+path,{headers:{'X-AP-Session':token}});return r.json();};
-  return {post,read,prepare:(v,o)=>post('/api/outbound/prepare',v,o),commit:(v,o)=>post('/api/outbound/commit',{token:v},o)};
+  const prepare=async(v,o)=>{
+    const status=await read('/api/status');
+    return post('/api/outbound/prepare',{...v,expectedScopeId:status.scopeId,expectedWorkspaceVersion:status.workspaceVersion},o);
+  };
+  return {post,read,prepare,commit:(v,o)=>post('/api/outbound/commit',{token:v},o)};
 }
 const sms={kind:'sms',numberId:'n_1',to:peer,body:'TEST — 本地模拟'};
 const call={kind:'call',numberId:'n_1',to:peer};
@@ -67,7 +71,7 @@ test('desktop live: fresh confirmation, official explicit sender + single use, n
   assert.equal(prep.status,200); assert.equal(prep.data.preview.body,sms.body);
   assert.equal(prep.data.preview.from,own); assert.equal(a.writes().length,0);
   const result=await a.commit(prep.data.token);
-  assert.deepEqual(result.data,{accepted:true,mode:'live',kind:'sms',id:'s_1',status:'sent'});
+  assert.deepEqual(result.data,{accepted:true,mode:'live',kind:'sms',id:'s_1',status:'sent',scopeId:null,workspaceVersion:prep.data.workspaceVersion});
   assert.equal(a.writes().length,1);assert.deepEqual(a.writes()[0].body,{number_id:'n_1',to_number:peer,body:sms.body});
   assert.equal((await a.commit(prep.data.token)).status,409);assert.equal(a.writes().length,1);
   assert.equal((await a.read('/api/overview')).messages[0].body,sms.body);

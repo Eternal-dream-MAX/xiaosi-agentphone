@@ -8,8 +8,9 @@ import vm from 'node:vm';
 import { createApp } from '../server.mjs';
 
 const asset = name => readFile(new URL('../public/' + name, import.meta.url), 'utf8');
-const [html, js, css] = await Promise.all(['index.html','app.js','styles.css'].map(asset));
-const routes = ['overview','numbers','messages','calls','usage'];
+const [html, core, settingsScript, css] = await Promise.all(['index.html','app.js','settings.js','styles.css'].map(asset));
+const js=settingsScript+'\n'+core;
+const routes = ['overview','numbers','messages','calls','usage','settings'];
 class Element {
   constructor(tag = '', owner) {
     Object.assign(this, {tag, owner, children:[], attrs:{}, dataset:{}, listeners:{}, txt:'', value:'', hidden:false});
@@ -56,7 +57,7 @@ async function app(t, desktop=false, provider=null) {
   const document={}; const e=tag=>new Element(tag,document);
   const ids=Object.fromEntries([...html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"/gi)].map(m=>[m[2],e(m[1])]));
   const nav=[...html.matchAll(/<button\b[^>]*\bdata-view="([^"]+)"[^>]*>/gi)].map(m=>Object.assign(e('button'),{dataset:{view:m[1]}}));
-  assert.deepEqual(nav.map(n=>n.dataset.view),routes,'the native navigation must expose all five views');
+  assert.deepEqual(nav.map(n=>n.dataset.view),routes,'the native navigation must expose all six views');
   Object.assign(document, {createElement:e,createTextNode:s=>Object.assign(e('text'),{textContent:s}),getElementById:k=>ids[k],querySelectorAll:()=>nav});
   let hash=desktop?'#session='+launch:'', hashChanged;
   const memory=new Map();
@@ -88,7 +89,7 @@ async function app(t, desktop=false, provider=null) {
   return {base,ids,content,document,requests,go,find,label,button,memory,window,fetchCount:()=>fetchCount,copy:()=>copied, next:fn=>{intercept=fn;}, refresh:async()=>{await ids.refresh.fire('click'); await wait(()=>ids.content.attrs['aria-busy']==='false');}};
 }
 
-test('five views, active navigation and skip focus, read-only billing exit and safe demo connection',async t=>{
+test('six views, active navigation and skip focus, read-only billing exit and safe demo connection',async t=>{
   const a=await app(t);
   assert.equal(a.ids['setup-guide'].hidden,false);
   assert.match(a.ids['setup-title'].textContent,/连接|实号/);
@@ -107,7 +108,7 @@ test('five views, active navigation and skip focus, read-only billing exit and s
   for (const v of routes.slice(1)) {
     await a.go(v); assert.equal(a.document.activeElement,a.ids['view-title']); assert.ok(a.content.textContent.length>10);
   }
-  assert.match(a.content.textContent,/不是账单金额/);
+  await a.go('usage');assert.match(a.content.textContent,/不是账单金额/);
   for(const link of a.content.all(el=>el.tag==='a')){
     assert.equal(new URL(link.href).protocol,'https:'); assert.ok(['agentphone.ai','docs.agentphone.ai'].includes(new URL(link.href).hostname)); assert.match(link.rel,/noreferrer/); assert.match(link.attrs['aria-label'],/在浏览器中打开/);
   }
@@ -185,7 +186,7 @@ test('static reflow safeguards for 320/390px: not a browser screenshot or WCAG a
   for(const width of [320,390]) {
     const blocks=[...css.matchAll(/@media\s*\(\s*max-width\s*:\s*(\d+)px\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)].filter(m=>width<=Number(m[1])).map(m=>m[2]).join('\n');
     assert.match(blocks,/\.shell\s*\{[^}]*display\s*:\s*block/);
-    assert.match(blocks,/repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+    assert.match(blocks,/repeat\(6,\s*minmax\(0,\s*1fr\)\)/);
     assert.match(blocks,/min-height\s*:\s*44px/);
   }
   for(const selector of ['.entry h3','.message-text','.phone']) {
@@ -285,6 +286,8 @@ for (const kind of ['sms','call']) test('ambiguous '+kind+' after provider accep
   assert.match(a.content.textContent,/结果未确认/);
   await a.go('overview');
   assert.match(a.ids.context.textContent,/结果未确认/);
+  await a.go('settings');await wait(()=>a.ids.content.attrs['aria-busy']==='false');
+  assert.match(a.content.textContent,/有一项通信结果未确认/);assert.match(a.ids.context.textContent,/结果未确认/);
   await a.go(kind==='sms'?'calls':'messages');
   assert.match(a.content.textContent,/结果未确认/,'the other communication view also blocks a new operation');
   assert.equal(a.content.all(n=>n.tag==='button'&&/预览短信|预览外呼/.test(n.textContent)).length,0);
@@ -304,4 +307,153 @@ for (const kind of ['sms','call']) test('ambiguous '+kind+' after provider accep
   assert.equal(writes.length,1,'acknowledgement does not submit');
   await fill();assert.equal(writes.length,2,'only a fresh explicit confirmation performs a second operation');
   assert.match(a.content.textContent,/官方已受理请求/);
+});
+
+test('settings user journey: six official sections, safe links, edit/cancel/create/rename/switch/return, no provider traffic',async t=>{
+  const a=await app(t,true);await a.ids['try-demo'].fire('click');
+  await wait(()=>a.ids.mode.dataset.mode==='demo'&&a.ids.content.attrs['aria-busy']==='false');
+  assert.equal(a.requests.includes('/api/settings'),false,'settings are read only on demand');
+  await a.go('settings');await wait(()=>a.content.textContent.includes('demo_sub_1'));
+  for(const title of ['个人资料','项目名称','子账号','团队成员','API 密钥','删除整个账户'])assert.ok(a.content.textContent.includes(title),title);
+  assert.match(a.content.textContent,/密钥所属账号 ID：demo_account/);
+  assert.match(a.content.textContent,/不是账单/);assert.match(a.content.textContent,/30 天 · 按日/);
+  for(const link of a.content.all(n=>n.tag==='a')){
+    assert.ok(['https://agentphone.ai/settings','https://agentphone.ai/dashboard','https://agentphone.ai/billing'].includes(link.href));
+    assert.equal(link.target,'_blank');assert.match(link.rel,/noopener noreferrer/);
+    assert.match(link.attrs['aria-label'],/在浏览器中打开/);
+  }
+  const original=a.label('在官网核对并删除子账号：演示项目（在浏览器中打开）');
+  assert.equal(original.href,'https://agentphone.ai/settings');assert.equal(original.listeners.click,undefined);
+  const input=async v=>{const x=a.label('子账号名称');x.value=v;await x.fire('input');};
+  const review=async label=>{await a.button(label).fire('click');await wait(()=>a.content.textContent.includes('确认设置操作'));};
+  const send=async()=>{await a.button('确认设置操作').fire('click');await wait(()=>a.ids.content.attrs['aria-busy']==='false');};
+  assert.equal(a.label('子账号名称').maxLength,200,'100 non-BMP Unicode characters need up to 200 UTF-16 units');
+  await input('🌐'.repeat(101));const beforeTooLong=a.requests.length;await a.button('预览创建').fire('click');
+  assert.match(a.content.textContent,/1 至 100 个字符/);assert.equal(a.requests.length,beforeTooLong);
+  await input('🌐'.repeat(100));await review('预览创建');await a.button('返回编辑').fire('click');
+  await input('演示项目');await a.button('预览创建').fire('click');
+  assert.match(a.content.textContent,/已存在同名子账号/);assert.equal(a.requests.includes('/api/settings/commit'),false);
+  await input('产品演示');await review('预览创建');
+  assert.match(a.content.textContent,/新子账号名称：产品演示/);
+  assert.equal(a.requests.filter(x=>x==='/api/settings/commit').length,0);
+  await a.button('返回编辑').fire('click');assert.equal(a.label('子账号名称').value,'产品演示');
+  await review('预览创建');await send();assert.match(a.content.textContent,/子账号已创建/);
+  await input('更名后的项目');await a.label('预览改名：产品演示').fire('click');
+  assert.match(a.content.textContent,/原名称：产品演示/);assert.match(a.content.textContent,/新名称：更名后的项目/);
+  await send();assert.match(a.content.textContent,/名称已更新/);
+  await a.label('切换至此账号：更名后的项目').fire('click');assert.match(a.content.textContent,/仅切换本应用/);
+  await send();assert.match(a.content.textContent,/当前范围：子账号：demo_sub_2/);
+  assert.doesNotMatch(a.content.textContent,/demo_sub_1|555-0146/);
+  await a.go('numbers');assert.doesNotMatch(a.content.textContent,/555-0146/);
+  assert.match(a.ids.context.textContent,/当前子账号：demo_sub_2/);
+  await a.go('settings');await wait(()=>a.content.textContent.includes('预览返回默认账号'));
+  await review('预览返回默认账号');await send();assert.match(a.content.textContent,/demo_sub_1/);
+  await a.go('numbers');assert.match(a.content.textContent,/555-0146/);
+  assert.equal(a.fetchCount(),0,'all demo steps including writes must stay local');
+  assert.equal(a.memory.size,1,'no settings names, keys, drafts or receipts persisted');
+});
+
+test('settings partial/rejected/ambiguous reports stay distinct and no key/contacts/fees are leaked',async t=>{
+  const a=await app(t,true);await a.ids['try-demo'].fire('click');
+  await wait(()=>a.ids.content.attrs['aria-busy']==='false'&&a.ids.mode.dataset.mode==='demo');
+  await a.go('settings');await wait(()=>a.content.textContent.includes('demo_sub_1'));
+  const edit=async(name)=>{const x=a.label('子账号名称');x.value=name;await x.fire('input');await a.button('预览创建').fire('click');};
+  const count=()=>a.requests.filter(x=>x==='/api/settings/commit').length;
+  await edit('唯一性');a.next(route=>route==='/api/settings/commit'?Response.json({code:'SETTINGS_REJECTED',error:'官方拒绝设置操作'},{status:422}):null);
+  await a.button('确认设置操作').fire('click');assert.match(a.content.textContent,/官方拒绝设置操作/);assert.doesNotMatch(a.content.textContent,/结果未确认/);
+  a.next(null);await edit('可靠性');
+  a.next(route=>route==='/api/settings/commit'?Response.json({code:'OUTCOME_UNKNOWN',error:'fixture'},{status:502}):null);
+  await a.button('确认设置操作').fire('click');assert.match(a.content.textContent,/上次设置操作结果未确认/);const n=count();
+  await a.go('usage');await a.go('settings');await wait(()=>a.content.textContent.includes('上次设置操作结果未确认'));
+  await a.refresh();assert.match(a.content.textContent,/上次设置操作结果未确认/);assert.equal(count(),n);
+  await a.button('已核对设置，重新编辑').fire('click');assert.equal(count(),n);assert.equal(a.label('子账号名称').value,'');
+  const demoStatus=await(await fetch(a.base+'/api/status',{headers:{'X-AP-Session':a.memory.get('ap-launch')}})).json();
+  a.next(route=>route==='/api/settings'?Response.json({scopeId:null,workspaceVersion:demoStatus.workspaceVersion,mode:'demo',accountId:null,subAccounts:null,usage:null,daily:null,monthly:null,errors:{subAccounts:'permission denied'},secret:'NEVER_SHOW_SECRET',email:'private@example.test'}):null);
+  await a.refresh();assert.match(a.content.textContent,/列表未能核实/);assert.doesNotMatch(a.content.textContent,/已核实：当前列表为空|NEVER_SHOW|private@example/);
+  assert.equal(a.content.all(x=>x.tag==='button'&&x.textContent==='预览创建').length,0);
+  assert.equal(a.fetchCount(),0);
+});
+
+test('settings drops late responses on navigation and clears prior account on disconnect',async t=>{
+  const a=await app(t,true);await a.ids['try-demo'].fire('click');await wait(()=>a.ids.mode.dataset.mode==='demo');
+  let resolveRead;const deferred=new Promise(resolve=>{resolveRead=resolve;});
+  a.next(route=>route==='/api/settings'?deferred:null);await a.go('settings');
+  assert.match(a.content.textContent,/正在读取账号设置/);await a.go('numbers');
+  resolveRead(Response.json({scopeId:null,mode:'demo',accountId:'OLD_PRIVATE_ACCOUNT',subAccounts:[],usage:null,daily:[],monthly:[],errors:{}}));
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert.equal(a.ids['view-title'].textContent,'我的号码');assert.doesNotMatch(a.content.textContent,/OLD_PRIVATE_ACCOUNT/);
+  a.next(null);await a.go('settings');await wait(()=>a.content.textContent.includes('demo_account'));assert.doesNotMatch(a.content.textContent,/OLD_PRIVATE_ACCOUNT/);
+  await a.ids['leave-demo'].fire('click');await wait(()=>!a.ids['connect-panel'].hidden);
+  assert.doesNotMatch(a.content.textContent,/demo_account|demo_sub|OLD_PRIVATE_ACCOUNT/);
+});
+
+
+for(const where of ['read','prepare','commit'])test('invalid desktop capability at settings '+where+' hides previous account data',async t=>{
+  const a=await app(t,true);
+  // All records remain synthetic. A local capability rejection is different from
+  // a successful settings snapshot with a provider-level 403 for one section.
+  await a.ids['try-demo'].fire('click');
+  await wait(()=>a.ids.content.attrs['aria-busy']==='false'&&a.ids.mode.dataset.mode==='demo');
+  assert.match(a.content.textContent,/555-0146/);
+  const target=where==='read'?'/api/settings':'/api/settings/'+where;
+  a.next(route=>route===target?Response.json({desktop:true,error:'fixture unauthorized'},{status:403}):null);
+  await a.go('settings');
+  if(where!=='read'){
+    await wait(()=>a.content.textContent.includes('demo_sub_1'));
+    const x=a.label('子账号名称');x.value='权限测试';await x.fire('input');await a.button('预览创建').fire('click');
+    if(where==='commit')await a.button('确认设置操作').fire('click');
+  }
+  await wait(()=>!a.ids['connect-panel'].hidden);
+  // A real user can also change browser history; even that must not expose the old data.
+  a.window.location.hash='overview';assert.equal(a.ids.content.hidden,true);assert.doesNotMatch(a.content.textContent,/555-0146|demo_sub_1|权限测试/);
+  assert.match(a.ids['connect-error'].textContent,/旧记录已隐藏/);
+  if(where==='commit')assert.match(a.ids['connect-error'].textContent,/核对结果/);
+  assert.equal(a.fetchCount(),0);
+});
+
+test('outbound UI rejects stale workspace even after an A-to-B-to-A round trip with identical number IDs',async t=>{
+  const a=await app(t,true);await a.ids['try-demo'].fire('click');
+  await wait(()=>a.ids.content.attrs['aria-busy']==='false'&&a.ids.mode.dataset.mode==='demo');
+  await a.go('messages');
+  const number=a.label('切换发件／主叫号码');number.value='demo_second';await number.fire('change');
+  const write=async(label,v)=>{const n=a.label(label);n.value=v;await n.fire('input');};
+  await write('收件／拨号号码','+12025550118');await write('短信正文','OLD DRAFT');await write('搜索号码或短信内容','OLD VIEW');
+  await a.button('显示对方号码').fire('click');
+  const headers={'X-AP-Session':a.memory.get('ap-launch'),Origin:a.base,'Content-Type':'application/json'};
+  const access=async()=> (await fetch(a.base+'/api/status',{headers})).json();
+  const post=async(path,body)=>{const r=await fetch(a.base+'/api/settings/'+path,{method:'POST',headers,body:JSON.stringify(body)});
+    assert.equal(r.status,200);return r.json();};
+  const switchElsewhere=async(id)=>{
+    const w=await access();const p=await post('prepare',{kind:'switch',id,expectedScopeId:w.scopeId,expectedWorkspaceVersion:w.workspaceVersion});
+    return post('commit',{token:p.token});
+  };
+  const w=await access();await switchElsewhere('demo_sub_1');await switchElsewhere(null);
+  assert.notEqual(w.workspaceVersion,(await access()).workspaceVersion);assert.equal((await access()).scopeId,null);
+  await a.button('预览短信').fire('click');
+  assert.match(a.ids.context.textContent,/范围已改变/);
+  assert.equal(a.content.all(n=>n.textContent==='确认发送'&&n.tag==='button').length,0);
+  assert.equal(a.label('收件／拨号号码').value,'');assert.equal(a.label('短信正文').value,'');assert.equal(a.label('搜索号码或短信内容').value,'');
+  assert.equal(a.button('显示对方号码').attrs['aria-pressed'],'false');
+  assert.equal(a.requests.filter(path=>path==='/api/outbound/commit').length,0);
+  assert.equal(a.fetchCount(),0);
+});
+
+test('outbound renderer checks number and scope on preview, and rejects an acknowledgement for a different workspace',async t=>{
+  const a=await app(t,true);await a.ids['try-demo'].fire('click');await wait(()=>a.ids.mode.dataset.mode==='demo'&&a.ids.content.attrs['aria-busy']==='false');
+  const headers={'X-AP-Session':a.memory.get('ap-launch')};
+  const {scopeId,workspaceVersion}=await(await fetch(a.base+'/api/status',{headers})).json();
+  await a.go('messages');const num=a.label('切换发件／主叫号码');num.value='demo_second';await num.fire('change');
+  const peer='+12025550118';const fill=async()=>{
+    const to=a.label('收件／拨号号码');to.value=peer;await to.fire('input');
+    const body=a.label('短信正文');body.value='fixture message';await body.fire('input');};
+  await fill();
+  const altVersion=workspaceVersion==='d'.repeat(32)?'e'.repeat(32):'d'.repeat(32);
+  for(const override of [{from:'+12025550146'},{scopeId:'demo_sub_1'},{workspaceVersion:altVersion}]){
+    a.next(path=>path==='/api/outbound/prepare'?Response.json({scopeId,workspaceVersion,mode:'demo',token:'a'.repeat(64),preview:{kind:'sms',numberId:'demo_second',body:'fixture message',to:peer,from:'+12025550191',scopeId,workspaceVersion,...override}}):null);
+    await a.button('预览短信').fire('click');assert.equal(a.content.all(n=>n.tag==='button'&&n.textContent==='确认发送').length,0);
+  }
+  a.next(null);await a.button('预览短信').fire('click');
+  a.next(path=>path==='/api/outbound/commit'?Response.json({accepted:true,mode:'demo',kind:'sms',scopeId,workspaceVersion:altVersion,id:'s_fixture'}):null);
+  await a.button('确认发送').fire('click');
+  assert.match(a.content.textContent,/结果未确认/);assert.equal(a.fetchCount(),0);
 });

@@ -4,16 +4,19 @@ const OFFICIAL_LINKS = new Set([
   'https://agentphone.ai/settings',
   'https://docs.agentphone.ai/usage'
 ]);
-const ASSETS = new Set(['/app.js', '/styles.css', '/brand-mark.svg']);
+const ASSETS = new Set(['/app.js', '/settings.js', '/styles.css', '/brand-mark.svg']);
 const API = new Map([
   ['/api/status', new Set(['GET'])],
+  ['/api/settings', new Set(['GET'])],
+  ['/api/settings/prepare', new Set(['POST'])],
+  ['/api/settings/commit', new Set(['POST'])],
   ['/api/overview', new Set(['GET'])],
   ['/api/session', new Set(['POST', 'DELETE'])],
   ['/api/quit', new Set(['POST'])],
   ['/api/outbound/prepare', new Set(['POST'])],
   ['/api/outbound/commit', new Set(['POST'])]
 ]);
-const UI_FRAGMENTS = new Set(['', '#main', '#overview', '#numbers', '#messages', '#calls', '#usage']);
+const UI_FRAGMENTS = new Set(['', '#main', '#overview', '#numbers', '#messages', '#calls', '#usage', '#settings']);
 const SESSION_FRAGMENT = /^#session=[a-f0-9]{64}$/;
 export function officialURL(value) {
   return typeof value === 'string' && OFFICIAL_LINKS.has(value) ? value : null;

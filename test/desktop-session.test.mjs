@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { createApp } from '../server.mjs';
 
 const valid = 'fixture_key_A';
+function statusView(data,mode){assert.deepEqual(data,{mode,desktop:true,scopeId:null,workspaceVersion:data.workspaceVersion});assert.match(data.workspaceVersion,/^[a-f0-9]{32}$/);}
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
 const delay = () => {
   let resolve;
@@ -50,7 +51,7 @@ async function app(t, upstream, extra = {}) {
 test('desktop initial setup, unauthorized tabs do not learn state or see data; demo and disconnect make no external calls', async t => {
   const { read, token, calls } = await app(t, () => assert.fail('unexpected provider request'));
   const initial = await read('/api/status');
-  assert.deepEqual(initial.data, { mode:'setup', desktop:true });
+  statusView(initial.data,'setup');
   assert.equal((await read('/api/overview')).data.code,'SESSION_REQUIRED');
   for (const path of ['/api/status', '/api/overview']) {
     assert.equal((await read(path, { headers: { 'x-ap-session': null } })).status,403);
@@ -59,9 +60,9 @@ test('desktop initial setup, unauthorized tabs do not learn state or see data; d
   const page = await read('/');
   assert.equal(page.status,200);
   assert.ok(!page.text.includes(token));
-  assert.deepEqual((await read('/api/session', { method:'POST', body:{demo:true} })).data, {mode:'demo',desktop:true});
+  statusView((await read('/api/session', { method:'POST', body:{demo:true} })).data,'demo');
   assert.equal((await read('/api/overview')).data.selectedNumberId,'demo_primary');
-  assert.deepEqual((await read('/api/session', { method:'DELETE' })).data, {mode:'setup',desktop:true});
+  statusView((await read('/api/session', { method:'DELETE' })).data,'setup');
   assert.equal((await read('/api/overview')).status,409);
   assert.equal(calls.length,0);
 });
@@ -70,7 +71,7 @@ test('key verification reads only official scoped numbers, accepts a truly empty
   const { read, connect, calls, token } = await app(t, path => path === '/v1/usage' ? json({stats:{callsLast30d:0}}) : json({data:[],total:0}));
   const resp = await connect();
   assert.equal(resp.status,200);
-  assert.deepEqual(resp.data,{mode:'live',desktop:true});
+  statusView(resp.data,'live');
   assert.deepEqual(calls.map(({path,key})=>[path,key]),[['/v1/numbers',valid]]);
   const home = await read('/api/overview');
   assert.equal(home.data.mode,'live');
@@ -96,7 +97,7 @@ test('failed credentials, redirect, malformed page, rate limit and offline remai
     const out=await connect();
     assert.equal(out.status,code);
     assert.ok(!out.text.includes(valid) && !out.text.includes('example.invalid'));
-    assert.deepEqual((await read('/api/status')).data,{mode:'setup',desktop:true});
+    statusView((await read('/api/status')).data,'setup');
   }
   assert.equal(calls.length,cases.length);
 });
@@ -170,7 +171,7 @@ test('active key expires on idle; status reads do not extend retention',async t=
   const { read,connect }=await app(t,()=>json({data:[]}),{desktopIdleMs:45});
   assert.equal((await connect()).status,200);
   await new Promise(resolve=>setTimeout(resolve,90));
-  assert.deepEqual((await read('/api/status')).data,{mode:'setup',desktop:true});
+  statusView((await read('/api/status')).data,'setup');
   assert.equal((await read('/api/overview')).status,409);
 });
 

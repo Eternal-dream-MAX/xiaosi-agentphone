@@ -12,6 +12,7 @@ const ASSETS = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/brand-mark.svg': ['brand-mark.svg', 'image/svg+xml; charset=utf-8']
 };
@@ -115,15 +116,19 @@ async function readBoundedJson(response) {
   }
 }
 function liveProvider(key, fetchImpl, lifetime) {
-  return async (resource, id, payload) => {
+  return async (resource, id, payload, scopeId=null) => {
     // No raw user URL becomes an upstream target. Validation is repeated at this boundary.
-    if ((['messages','calls','number','end'].includes(resource)) && (typeof id !== 'string' || !ID.test(id))) {
+    if ((['messages','calls','number','end','renameSub'].includes(resource)) && (typeof id !== 'string' || !ID.test(id))) {
       throw new ProviderError('号码标识无效。');
     }
+    if (scopeId !== null && !validId(scopeId)) throw new ProviderError('账户作用域无效。');
+    if (scopeId !== null && ['subs','createSub','renameSub'].includes(resource)) throw new ProviderError('仅主账号可管理子账号。');
     if (lifetime?.aborted) throw new ProviderError('本机连接已断开。');
     const paths = {
       numbers: '/v1/numbers?limit=100&offset=0',
-      usage: '/v1/usage',
+      usage: '/v1/usage', me:'/v1/me', subs:'/v1/sub-accounts?limit=500&offset=0',
+      daily:'/v1/usage/daily?days=30', monthly:'/v1/usage/monthly?months=6',
+      createSub:'/v1/sub-accounts', renameSub:'/v1/sub-accounts/'+id,
       messages: '/v1/numbers/' + id + '/messages?limit=100',
       calls: '/v1/numbers/' + id + '/calls?limit=100&offset=0',
       number: '/v1/numbers/' + id,
@@ -131,12 +136,12 @@ function liveProvider(key, fetchImpl, lifetime) {
     };
     const path = Object.hasOwn(paths, resource) ? paths[resource] : null;
     if (!path) throw new ProviderError('未知接口。');
-    const write = ['send','dial','end'].includes(resource);
+    const method = resource==='renameSub' ? 'PATCH' : ['send','dial','end','createSub'].includes(resource) ? 'POST' : 'GET';
     let response;
     try {
       response = await fetchImpl(BASE + path, {
-        method: write ? 'POST' : 'GET', redirect: 'manual', cache: 'no-store',
-        headers: { Authorization: 'Bearer ' + key, Accept: 'application/json', ...(payload ? {'Content-Type':'application/json'} : {}) },
+        method, redirect: 'manual', cache: 'no-store',
+        headers: { Authorization: 'Bearer ' + key, Accept: 'application/json', ...(scopeId!==null && resource!=='me' ? {'X-Sub-Account-Id':scopeId} : {}), ...(payload ? {'Content-Type':'application/json'} : {}) },
         ...(payload ? {body:JSON.stringify(payload)} : {}),
         signal: lifetime ? AbortSignal.any([lifetime, AbortSignal.timeout(9000)]) : AbortSignal.timeout(9000)
       });
@@ -155,7 +160,30 @@ function liveProvider(key, fetchImpl, lifetime) {
 
 function demoProvider(now) {
   const writes = {messages: [], calls: []};
-  return async (resource, id, payload) => {
+  let nextSub=1;
+  const subs=[{id:'demo_sub_1',name:'演示项目'}];
+  return async (resource, id, payload, scopeId=null) => {
+    if(resource==='me')return {account_id:'demo_account'};
+    if(resource==='subs')return {data:subs.map(x=>({...x}))};
+    if(resource==='createSub'){
+      const row={id:'demo_sub_'+(++nextSub),name:payload.name};subs.push(row);return {...row};
+    }
+    if(resource==='renameSub'){
+      const row=subs.find(x=>x.id===id);if(!row)throw new ProviderError('不存在');
+      row.name=payload.name;return {...row};
+    }
+    if(resource==='daily'||resource==='monthly'){
+      const day=new Date(now()).toISOString().slice(0,10);
+      return {data:scopeId?[]:[{[resource==='daily'?'date':'month']:resource==='daily'?day:day.slice(0,7),
+        messages:6+writes.messages.length,calls:2+writes.calls.length,webhooks:0}],
+        ...(resource==='daily'?{days:30}:{months:6})};
+    }
+    if(scopeId){
+      if(!subs.some(x=>x.id===scopeId))throw new ProviderError('不存在');
+      if(resource==='usage')return {stats:{messagesLast30d:0,callsLast30d:0},numbers:{used:0}};
+      if(resource==='numbers')return {data:[]};
+      throw new ProviderError('演示子项目中没有该资源。');
+    }
     const ago = mins => new Date(now() - mins * 60000).toISOString();
     const numbers = [
       { id: 'demo_primary', phoneNumber: '+12025550146', status: 'active', type: 'sms', createdAt: ago(9360), renewsAt: ago(9360 - 43200), inboundCallsEnabled: true, outboundSms: 'registration_required', agentId:'demo_agent', voiceRouting:{method:'agent'} },
@@ -301,6 +329,102 @@ function providerWriteError(error){
   if([400,401,403,404,422].includes(status))return new LocalError(422,'官方拒绝此通信操作，请核对号码、权限、发送登记及资格。');
   return uncertain();
 }
+// Settings responses are allowlisted and projected, never raw provider JSON. Collection
+// endpoints whose response schema is open must fail closed on unrecognised envelopes.
+function subList(payload, owner) {
+  if (!validId(owner)) throw new ProviderError('无法核对主账号标识。');
+  const rows = Array.isArray(payload) ? payload : payload?.data ?? payload?.subAccounts ?? payload?.sub_accounts;
+  if (!Array.isArray(rows) || rows.length>500 || payload?.hasMore===true ||
+      (integer(payload?.total)!==null && payload.total!==rows.length)) throw new ProviderError('子账号列表不完整，无法核对作用域。');
+  const seen=new Set();
+  return rows.map(r=>{
+    if(!obj(r)||!validId(r.id)||r.id===owner||(r.parentAccountId!=null&&r.parentAccountId!==owner)||seen.has(r.id)||!safeSubName(r.name))throw new ProviderError('子账号标识或名称无法核对。');
+    seen.add(r.id);return {id:r.id,name:r.name,createdAt:date(r.createdAt)};
+  });
+}
+const safeSubName = v => typeof v==='string' && v.trim().length>0 && [...v].length<=100 &&
+  !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(v);
+function trend(payload, monthly){
+  const period=monthly?'month':'date', size=monthly?6:30, span=monthly?'months':'days';
+  if(!obj(payload)||!Array.isArray(payload.data)||payload.data.length>size||
+     (Object.hasOwn(payload,span)&&payload[span]!==size))throw new ProviderError('用量时段数据格式异常。');
+  const seen=new Set();
+  return payload.data.map(r=>{
+    const d=r?.[period], iso=monthly?d+'-01':d;
+    if(typeof d!=='string'||!(monthly?/^\d{4}-\d{2}$/:/^\d{4}-\d{2}-\d{2}$/).test(d) ||
+      !Number.isFinite(Date.parse(iso+'T00:00:00Z'))||new Date(iso+'T00:00:00Z').toISOString().slice(0,10)!==iso||seen.has(d))
+      throw new ProviderError('用量时段标识无法核对。');
+    seen.add(d);
+    const out={[period]:d,messages:integer(r.messages),calls:integer(r.calls),webhooks:integer(r.webhooks)};
+    if(out.messages===null&&out.calls===null&&out.webhooks===null)throw new ProviderError('用量统计不可用。');
+    return out;
+  }).sort((a,b)=>a[period].localeCompare(b[period]));
+}
+function credentialOwner(raw) {
+  if(!validId(raw?.account_id))throw new ProviderError('未取得主账号标识。');
+  return raw.account_id;
+}
+async function ownedSubs(provider){
+  const [me,raw]=await Promise.all([provider('me'),provider('subs')]);
+  return subList(raw,credentialOwner(me));
+}
+async function settingsSummary(context, now){
+  const {mode,provider}=context, scopeId=context.scopeId??null;
+  const result={mode,...workspaceView(context),accountId:null,subAccounts:null,usage:null,daily:null,monthly:null,errors:{}};
+  const owner=provider('me').then(credentialOwner);
+  async function one(key, get){
+    try{result[key]=await get();}
+    catch(e){result.errors[key]=e instanceof ProviderError&&e.message!=='格式'?e.message:'无法核对这一项，请稍后刷新。';}
+  }
+  await Promise.all([
+    one('accountId',()=>owner),
+    ...(scopeId===null?[one('subAccounts',async()=>{
+      const [id,raw]=await Promise.all([owner,provider('subs')]);return subList(raw,id);
+    })]:[]),
+    one('usage',async()=>usageRow(await provider('usage'))),
+    one('daily',async()=>trend(await provider('daily'),false)),one('monthly',async()=>trend(await provider('monthly'),true)),
+  ]);
+  result.updatedAt=new Date(now()).toISOString();return result;
+}
+function settingsDraft(input){
+  const {kind,id,name}=input;
+  const keys=Object.keys(input),exact=(...ks)=>ks.length===keys.length&&ks.every(k=>Object.hasOwn(input,k));
+  if(kind==='switch'&&exact('kind','id')&&(id===null||validId(id)))return {kind,id};
+  if(kind==='create'&&exact('kind','name')&&safeSubName(name))return {kind,name:name.trim()};
+  if(kind==='rename'&&exact('kind','id','name')&&validId(id)&&safeSubName(name))return {kind,id,name:name.trim()};
+  throw new LocalError(400,'设置请求或子账号名称无效。');
+}
+async function settingsTarget(context, draft){
+  const scopeId=context.scopeId??null;
+  if(draft.kind==='switch'&&draft.id===null){
+    if(scopeId===null)throw new LocalError(409,'已经位于主账号。');
+    return {...draft,scopeId};
+  }
+  if(scopeId!==null)throw new LocalError(409,'请先返回主账号，不能在子账号内管理其他账户。');
+  let children;
+  try{children=await ownedSubs(context.provider);}
+  catch{throw new LocalError(502,'无法核实完整子账号清单，不执行设置。');}
+  if(draft.kind==='create'){
+    if(children.length>=500)throw new LocalError(409,'子账号已达到官方上限。');
+    if(children.some(c=>c.name===draft.name))throw new LocalError(409,'已存在同名子账号，请先核对。');
+    return {...draft,scopeId};
+  }
+  const child=children.find(c=>c.id===draft.id);
+  if(!child)throw new LocalError(409,'目标不在当前主账号的子账号清单中。');
+  if(draft.kind==='rename'&&children.some(c=>c.name===draft.name))throw new LocalError(409,'已存在同名子账号，请核对。');
+  return {...draft,scopeId,previousName:child.name};
+}
+const workspaceVersion = () => randomBytes(16).toString('hex');
+const workspaceView = context => ({ scopeId:context.scopeId??null, workspaceVersion:context.workspaceVersion });
+function workspaceInput(input, context){
+  const {expectedScopeId,expectedWorkspaceVersion,...draft}=input;
+  if(!Object.hasOwn(input,'expectedScopeId')||(expectedScopeId!==null&&!validId(expectedScopeId))||
+     typeof expectedWorkspaceVersion!=='string'||!/^[a-f0-9]{32}$/.test(expectedWorkspaceVersion))
+    throw new LocalError(400,'操作需要已核实的工作范围与连接版本。','WORKSPACE_REQUIRED');
+  if(expectedScopeId!==(context.scopeId??null)||expectedWorkspaceVersion!==context.workspaceVersion)throw changed();
+  // This local correlation marker is never forwarded to the provider.
+  return draft;
+}
 const changed = () => new LocalError(409, '本机连接状态已改变，请以当前连接为准。', 'SESSION_CHANGED');
 export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.fetch, now = Date.now,
   desktopIdleMs = 30 * 60 * 1000 } = {}) {
@@ -311,16 +435,16 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
   const cap = desktop ? Buffer.from(desktopSession, 'ascii') : null;
   const key = apiKey.trim();
   if ((key && !KEY_FORMAT.test(key)) || (desktop && key)) throw new Error('本机 API 密钥格式无效。');
-  let session = { mode: desktop ? 'setup' : key ? 'live' : 'demo',
+  let session = { mode: desktop ? 'setup' : key ? 'live' : 'demo', workspaceVersion:workspaceVersion(),
     provider: desktop ? null : key ? liveProvider(key, fetchImpl) : demoProvider(now) };
   let running = 0, serial = 0, idleTimer, closing = false, pendingWrite = null, pendingTimer, writing = false, prepareSerial = 0;
   function clearPendingWrite(){clearTimeout(pendingTimer);pendingWrite=null;}
-  const status = () => desktop ? { mode: session.mode, desktop: true } : { mode: session.mode };
+  const status = () => ({mode:session.mode,...workspaceView(session),...(desktop?{desktop:true}:{})});
   function reset() {
     clearTimeout(idleTimer);
     clearPendingWrite(); ++prepareSerial;
     session.controller?.abort();
-    session = { mode: 'setup', provider: null };
+    session = { mode: 'setup', provider: null, workspaceVersion:workspaceVersion() };
   }
   function touch() {
     if (!desktop || session.mode !== 'live') return;
@@ -355,16 +479,16 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
     // New account attempts invalidate old data immediately, including network reads already in progress.
     reset();
     if (input.demo) {
-      session = { mode: 'demo', provider: demoProvider(now) };
+      session = { mode: 'demo', provider: demoProvider(now), workspaceVersion:workspaceVersion() };
       return send(res, 200, status());
     }
     const controller = new AbortController();
     const provider = liveProvider(input.apiKey, fetchImpl, controller.signal);
-    const pending = session = { mode: 'setup', controller, provider: null };
+    const pending = session = { mode: 'setup', controller, provider: null, workspaceVersion:workspaceVersion() };
     try {
       listRows(await provider('numbers'), numberRow, LIMITS.numbers);
       if (attempt !== serial || pending !== session || closing) throw changed();
-      session = { mode: 'live', controller, provider };
+      session = { mode: 'live', controller, provider, workspaceVersion:workspaceVersion() };
       touch();
       return send(res, 200, status());
     } catch (error) {
@@ -389,19 +513,19 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
     touch();
     if(path==='/api/outbound/prepare'){
       if(writing)throw new LocalError(409,'上一项通信仍在处理。');
+      const draft=normalizeOutbound(workspaceInput(input,context));
       const attempt=++prepareSerial; clearPendingWrite();
-      const draft=normalizeOutbound(input);
       const target=await verifiedTarget(context.provider,draft);
       if(context!==session||closing||attempt!==prepareSerial||writing)throw changed();
       const token=randomBytes(32).toString('hex');
-      pendingWrite={token,target,context,expires:now()+120000};
+      pendingWrite={token,target,context,channel:'outbound',expires:now()+120000};
       pendingTimer=setTimeout(clearPendingWrite,120000);pendingTimer.unref();
-      return send(res,200,{token,preview:target,mode:context.mode,expiresInSeconds:120});
+      return send(res,200,{token,preview:{...target,...workspaceView(context)},mode:context.mode,...workspaceView(context),expiresInSeconds:120});
     }
     if(Object.keys(input).length!==1||typeof input.token!=='string'||!/^([a-f0-9]{64})$/.test(input.token))throw new LocalError(400,'确认凭证无效。');
     if(writing)throw new LocalError(409,'上一项通信仍在处理。');
     const pending=pendingWrite;
-    if(!pending||pending.context!==context||pending.token!==input.token||pending.expires<=now())throw confirmExpired();
+    if(!pending||pending.channel!=='outbound'||pending.context!==context||pending.token!==input.token||pending.expires<=now())throw confirmExpired();
     clearPendingWrite(); ++prepareSerial; writing=true;
     let started=false;
     try{
@@ -416,14 +540,72 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
       // A successful response must identify the operation; acceptance is not delivery/hangup.
       const id=out?.id;
       if(!validId(id)||(kind==='end'&&id!==callId)||(kind==='sms'&&(e164(out.from_number)!==from||e164(out.to_number)!==to)))throw uncertain();
-      return send(res,200,{accepted:true,mode:context.mode,kind,id,status:str(out.status)});
+      return send(res,200,{accepted:true,mode:context.mode,kind,id,status:str(out.status),...workspaceView(context)});
     }catch(e){if(e instanceof LocalError)throw e;throw started?providerWriteError(e):new LocalError(502,'未执行通信：无法确认号码状态。');}
     finally{writing=false;}
   }
 
-  async function overview(requestedId, { mode, provider }) {
+  async function settingsAction(req,res,path) {
+    if(req.method!=='POST'){res.setHeader('Allow','POST');throw new LocalError(405,'账户设置操作需要 POST。');}
+    if(req.headers.origin!=='http://'+req.headers.host)throw new LocalError(403,'设置操作仅允许同源应用。');
+    const context=session;
+    if(!context.provider)throw new LocalError(409,'尚未连接。','SESSION_REQUIRED');
+    if(context.mode==='live'&&!desktop)throw new LocalError(403,'真实设置仅可在本机授权的桌面版访问。');
+    const input=await readJsonInput(req);
+    if(context!==session||closing)throw changed();
+    touch();
+    if(writing)throw new LocalError(409,'另一个已确认的操作仍在处理中。');
+    if(path==='/api/settings/prepare'){
+      const draft=settingsDraft(workspaceInput(input,context));
+      const attempt=++prepareSerial; clearPendingWrite();
+      const target=await settingsTarget(context,draft);
+      if(context!==session||closing||attempt!==prepareSerial||writing)throw changed();
+      const token=randomBytes(32).toString('hex');
+      pendingWrite={channel:'settings',token,target,draft,context,expires:now()+120000};
+      pendingTimer=setTimeout(clearPendingWrite,120000);pendingTimer.unref();
+      return send(res,200,{token,preview:{...target,...workspaceView(context)},mode:context.mode,...workspaceView(context),expiresInSeconds:120});
+    }
+    if(Object.keys(input).length!==1||typeof input.token!=='string'||!/^[a-f0-9]{64}$/.test(input.token))
+      throw new LocalError(400,'确认凭证无效。');
+    const pending=pendingWrite;
+    if(!pending||pending.channel!=='settings'||pending.context!==context||pending.token!==input.token||pending.expires<=now())throw confirmExpired();
+    clearPendingWrite();++prepareSerial;writing=true;
+    let started=false;
+    try{
+      const target=await settingsTarget(context,pending.draft);
+      if(context!==session||closing||JSON.stringify(target)!==JSON.stringify(pending.target))throw changed();
+      const {kind,id,name}=target;
+      if(kind==='switch'){
+        // Immutable per-request account scope. In-flight reads retain their original
+        // context and are discarded at the response fence; no child → master fallback.
+        const rootProvider=context.rootProvider??context.provider;
+        session={...context,rootProvider,scopeId:id,workspaceVersion:workspaceVersion(),provider:id===null?rootProvider:(r,i,p)=>rootProvider(r,i,p,id)};
+        return send(res,200,{accepted:true,kind,id,mode:context.mode,...workspaceView(session)});
+      }
+      started=true;
+      let raw;
+      try{raw=await context.provider(kind==='create'?'createSub':'renameSub',id,{name});}
+      catch(e){if(e instanceof ProviderError)e.operationRejected=true;throw e;}
+      if(context!==session||closing)throw Error('unconfirmed');
+      // The documented creation response includes id. PATCH has an open response
+      // schema; independently reconcile the exact name/id against the parent list.
+      const resultId=kind==='create'?raw?.id:id;
+      if(!validId(resultId))throw Error('unconfirmed');
+      const verified=(await ownedSubs(context.provider)).find(c=>c.id===resultId&&c.name===name);
+      if(!verified||context!==session||closing)throw Error('unconfirmed');
+      return send(res,200,{accepted:true,kind,id:resultId,mode:context.mode,...workspaceView(context)});
+    }catch(e){
+      if(e instanceof LocalError)throw e;
+      if(started&&[400,401,403,404,422,429].includes(e?.upstreamStatus)&&e?.operationRejected)
+        throw new LocalError(422,'官方拒绝设置操作，请检查权限及填写内容。');
+      throw new LocalError(started?502:409,started?'结果未确认。可能已执行，请到官方设置核对；不要直接重复操作。':'设置未执行。',started?'OUTCOME_UNKNOWN':'SETTINGS_REJECTED');
+    }finally{writing=false;}
+  }
+
+  async function overview(requestedId, context) {
+    const {mode,provider}=context;
     const data = {
-      mode, updatedAt: null, selectedNumberId: null, numbers: [], usage: null,
+      mode,...workspaceView(context), updatedAt: null, selectedNumberId: null, numbers: [], usage: null,
       messages: [], calls: [], limits: LIMITS,
       truncated: { numbers: false, messages: false, calls: false }, warnings: {}, errors: {}
     };
@@ -476,11 +658,21 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
       const url = new URL(req.url, 'http://' + HOST);
       const apiRoute = url.pathname.startsWith('/api/');
       if (desktop && apiRoute) {
-        if (!authorized(req)) return send(res, 403, { desktop: true, error: '请从 Mac 应用重新打开管理台。' });
+        if (!authorized(req)) return send(res, 403, { desktop: true, error: '请从桌面应用重新打开管理台。' });
         if (closing) throw new LocalError(410, '应用正在退出。');
         if (url.pathname === '/api/session' || url.pathname === '/api/quit') {
           if (url.search) throw new LocalError(400, '连接操作不接受网址参数。');
           return await desktopAction(req, res, url.pathname);
+        }
+      }
+      if (['/api/settings/prepare','/api/settings/commit'].includes(url.pathname)) {
+        if(url.search)throw new LocalError(400,'设置操作不接受网址参数。');
+        try{return await settingsAction(req,res,url.pathname);}
+        catch(e){
+          // Only known local or explicit upstream rejections use this code. Unknown
+          // post-write outcomes were already classified inside settingsAction.
+          if(e instanceof LocalError && !e.code)e.code='SETTINGS_REJECTED';
+          throw e;
         }
       }
       if (['/api/outbound/prepare','/api/outbound/commit'].includes(url.pathname)) {
@@ -489,9 +681,22 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
       }
       if (req.method !== 'GET' && (req.method !== 'HEAD' || apiRoute)) {
         res.setHeader('Allow', apiRoute ? 'GET' : 'GET, HEAD');
-        return send(res, 405, { error: '不支持此操作。通信仅通过专用确认接口进行，不修改账户设置。' });
+        return send(res, 405, { error: '不支持此操作。通信和子账号设置仅通过专用确认接口进行。' });
       }
       if (url.pathname === '/api/status') return send(res, 200, status());
+      if (url.pathname === '/api/settings') {
+        if(url.search)throw new LocalError(400,'账户设置不接受网址参数。');
+        if(running>=4)throw new LocalError(429,'正在读取，请稍后刷新。');
+        const context=session;
+        if(!context.provider)throw new LocalError(409,'尚未连接。','SESSION_REQUIRED');
+        if(context.mode==='live'&&!desktop)throw new LocalError(403,'真实设置仅可在本机授权的桌面版访问。');
+        touch(); running++;
+        try{
+          const result=await settingsSummary(context,now);
+          if(context!==session||closing)throw changed();
+          return send(res,200,result);
+        }finally{running--;}
+      }
       if (url.pathname === '/api/overview') {
         const keys = [...url.searchParams.keys()];
         const id = url.searchParams.get('numberId');

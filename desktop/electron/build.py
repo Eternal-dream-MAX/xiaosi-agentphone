@@ -39,7 +39,7 @@ TARGETS = {
     "win32-x64": ("Windows-X64", "995589212d0daceb6e37e828dcc565765c343aba9bf2b7acbc4f912c8b1be3b3", 0x8664),
 }
 SOURCE = (
-    "server.mjs", "local-start.mjs", "public/index.html", "public/styles.css", "public/app.js", "public/brand-mark.svg",
+    "server.mjs", "local-start.mjs", "public/index.html", "public/styles.css", "public/app.js", "public/settings.js", "public/brand-mark.svg",
     "desktop/electron/main.mjs", "desktop/electron/policy.mjs", "desktop/electron/outbound.cjs",
 )
 FUSE_MARK = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX"
