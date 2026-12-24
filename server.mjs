@@ -115,7 +115,7 @@ async function readBoundedJson(response) {
     reader.releaseLock();
   }
 }
-function liveProvider(key, fetchImpl, lifetime) {
+function liveProvider(key, fetchImpl, lifetime, onRejected) {
   return async (resource, id, payload, scopeId=null) => {
     // No raw user URL becomes an upstream target. Validation is repeated at this boundary.
     if ((['messages','calls','number','end','renameSub'].includes(resource)) && (typeof id !== 'string' || !ID.test(id))) {
@@ -150,6 +150,7 @@ function liveProvider(key, fetchImpl, lifetime) {
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
+      if(response.status===401 && (resource==='me'||(resource==='numbers'&&scopeId===null)))onRejected?.();
       const error = new ProviderError(friendly(response.status));
       error.upstreamStatus = response.status;
       throw error;
@@ -279,10 +280,14 @@ async function readJsonInput(req, maxBytes = SESSION_BODY_LIMIT) {
 }
 async function readSessionInput(req) {
   const input=await readJsonInput(req);
-  if (Object.keys(input).length === 1) {
-    if (input.demo === true) return { demo: true };
-    if (typeof input.apiKey === 'string' && KEY_FORMAT.test(input.apiKey.trim())) return { apiKey: input.apiKey.trim() };
+  const keys=Object.keys(input);
+  if(keys.length===1 && input.demo===true)return {demo:true};
+  if(keys.length===2 && typeof input.expectedWorkspaceVersion==='string' && /^[a-f0-9]{32}$/.test(input.expectedWorkspaceVersion)){
+    const action=keys.find(k=>k!=='expectedWorkspaceVersion');
+    if(['restore','leaveDemo','checkStorage'].includes(action)&&input[action]===true)return {[action]:true,expectedWorkspaceVersion:input.expectedWorkspaceVersion};
   }
+  if(keys.every(k=>['apiKey','remember'].includes(k))&&typeof input.apiKey==='string'&&KEY_FORMAT.test(input.apiKey.trim()) &&
+     (!Object.hasOwn(input,'remember')||typeof input.remember==='boolean'))return {apiKey:input.apiKey.trim(),remember:input.remember===true};
   throw new LocalError(400, '请粘贴有效的项目 API Key，不要输入邮箱、验证码或密码。');
 }
 const confirmExpired = () => new LocalError(409, '确认已失效，请重新核对内容。', 'CONFIRM_EXPIRED');
@@ -427,7 +432,7 @@ function workspaceInput(input, context){
 }
 const changed = () => new LocalError(409, '本机连接状态已改变，请以当前连接为准。', 'SESSION_CHANGED');
 export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.fetch, now = Date.now,
-  desktopIdleMs = 30 * 60 * 1000 } = {}) {
+  desktopIdleMs = 30 * 60 * 1000, credentialVault = null } = {}) {
   const desktop = desktopSession !== undefined;
   if (desktop && !(typeof desktopSession === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(desktopSession))) {
     throw new Error('桌面启动凭证无效。');
@@ -439,7 +444,19 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
     provider: desktop ? null : key ? liveProvider(key, fetchImpl) : demoProvider(now) };
   let running = 0, serial = 0, idleTimer, closing = false, pendingWrite = null, pendingTimer, writing = false, prepareSerial = 0;
   function clearPendingWrite(){clearTimeout(pendingTimer);pendingWrite=null;}
-  const status = () => ({mode:session.mode,...workspaceView(session),...(desktop?{desktop:true}:{})});
+  let pauseAuto=false, vaultNotice='';
+  const vault=desktop?credentialVault:null;
+  const persistence=()=>{
+    const {available,saved}=vault.state();
+    return {available,saved,autoResume:!!(available&&saved&&!pauseAuto&&session.mode==='setup'),...(vaultNotice?{notice:vaultNotice}:{})};
+  };
+  const status = () => ({mode:session.mode,...workspaceView(session),...(desktop?{desktop:true}:{}),...(vault?{persistence:persistence()}:{})});
+  function forgetStored() {
+    if(!vault)return;
+    try{vault.forget();}
+    catch{pauseAuto=true;vaultNotice='无法移除原先保存的密钥。已断开本次会话，但重新启动后旧账号可能仍可恢复；请解锁系统安全存储并重试忘记。';
+      throw new LocalError(503,vaultNotice,'FORGET_FAILED');}
+  }
   function reset() {
     clearTimeout(idleTimer);
     clearPendingWrite(); ++prepareSerial;
@@ -469,13 +486,35 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
       return send(res, 200, { closed: true });
     }
     if (req.method === 'DELETE') {
-      ++serial; reset();
+      if(vault){
+        const seen=req.headers['x-ap-workspace'];
+        // A visible setup screen may cancel the exact restore it just started, but a
+        // delayed DELETE cannot remove a replacement account or a completed restore.
+        if(typeof seen!=='string'||(seen!==session.workspaceVersion && seen!==session.restoreFromVersion))throw changed();
+      }
+      ++serial; reset();pauseAuto=true;vaultNotice='';
+      forgetStored();
       return send(res, 200, status());
     }
     if (req.method !== 'POST') { res.setHeader('Allow', 'POST, DELETE'); throw new LocalError(405, '连接操作只接受 POST 或 DELETE。'); }
-    const attempt = ++serial;
+    const admitted=serial;
     const input = await readSessionInput(req);
-    if (attempt !== serial || closing) throw changed();
+    if (admitted !== serial || closing) throw changed();
+    if((input.restore||input.checkStorage) && (!vault || session.mode!=='setup'||session.controller||input.expectedWorkspaceVersion!==session.workspaceVersion))throw changed();
+    if(input.checkStorage){
+      // A user-directed probe may refresh OS availability after unlock, even without
+      // any saved key. It does not decrypt, contact the provider, or change identity.
+      const context=session;
+      await vault.refreshAvailability();
+      if(context!==session||admitted!==serial||closing)throw changed();
+      return send(res,200,status());
+    }
+    if(input.leaveDemo) {
+      if(session.mode!=='demo'||input.expectedWorkspaceVersion!==session.workspaceVersion)throw changed();
+      ++serial;reset();pauseAuto=true;
+      return send(res,200,status());
+    }
+    const attempt = ++serial;
     // New account attempts invalidate old data immediately, including network reads already in progress.
     reset();
     if (input.demo) {
@@ -483,20 +522,79 @@ export function createApp({ apiKey = '', desktopSession, fetchImpl = globalThis.
       return send(res, 200, status());
     }
     const controller = new AbortController();
-    const provider = liveProvider(input.apiKey, fetchImpl, controller.signal);
     const pending = session = { mode: 'setup', controller, provider: null, workspaceVersion:workspaceVersion() };
+    const current=()=>attempt===serial && !closing && session===pending;
+    const ensure=()=>{if(!current())throw changed();};
+    if(input.restore)pending.restoreFromVersion=input.expectedWorkspaceVersion;
+    else if(vault)pauseAuto=true; // an attempted account change must not bounce the UI back to the older identity
+    let key=input.apiKey,rotate=false;
+    let connectedSaved=false;
+    function rejected() {
+      // Late errors from old credentials/scopes must never clear a newer account.
+      if(session.controller!==controller || session.mode!=='live' || closing)return;
+      ++serial;reset();pauseAuto=true;
+      vaultNotice='AgentPhone 已拒绝此密钥，请重新连接有效密钥。';
+      if(connectedSaved){try{forgetStored();}catch{/* keep accurate failure notice */}}
+    }
     try {
+      if(input.restore){
+        pauseAuto=true; // one automatic attempt; transient errors permit an explicit retry
+        if(!vault.state().saved)throw new LocalError(404,'这台设备没有已保存的密钥。','NO_SAVED_KEY');
+        try{const stored=await vault.read();key=stored.key;rotate=stored.rotate;}
+        catch{throw new LocalError(503,'无法解锁已保存的密钥。请先解锁系统安全存储后重试，或重新输入。','SAVED_KEY_UNAVAILABLE');}
+        ensure();
+        if(typeof key!=='string'||!KEY_FORMAT.test(key))throw new LocalError(503,'已保存的密钥不可用，请重新输入。','SAVED_KEY_UNAVAILABLE');
+      }
+      const provider = liveProvider(key, fetchImpl, controller.signal, rejected);
       listRows(await provider('numbers'), numberRow, LIMITS.numbers);
-      if (attempt !== serial || pending !== session || closing) throw changed();
+      ensure();
+      vaultNotice='';
+      if(vault){
+        if(input.restore) {
+          connectedSaved=true;
+          if(rotate){
+            let blob;
+            try{blob=await vault.seal(key);}catch{}
+            ensure();
+            try{if(blob)vault.put(blob);else throw Error();}catch{vaultNotice='已恢复连接，但未能更新系统保护格式；原密文仍保留。';}
+          }
+        }else if(input.remember){
+          let blob;
+          try{blob=await vault.seal(key);}catch{}
+          ensure(); // atomic sync commit follows the final revision check: Forget wins.
+          try{if(!blob)throw Error();vault.put(blob);connectedSaved=true;}
+          catch{
+            // Never reconnect the previous identity behind a successful replacement.
+            forgetStored();
+            vaultNotice='系统安全存储暂不可用。此密钥仅在本次连接中使用，没有保存。';
+          }
+        }else forgetStored(); // a successfully verified session-only account cannot revive the prior saved identity.
+      }
+      ensure();
+      pauseAuto=!connectedSaved;
       session = { mode: 'live', controller, provider, workspaceVersion:workspaceVersion() };
       touch();
       return send(res, 200, status());
     } catch (error) {
-      if (pending === session) reset();
-      if (attempt !== serial || closing) throw changed();
-      const code = error.upstreamStatus;
-      throw new LocalError(code === 401 || code === 403 ? 401 : code === 429 ? 429 : 502,
-        error instanceof ProviderError ? error.message : '未能确认与 AgentPhone 的连接，请重试。');
+      if(!current())throw changed();
+      reset();
+      const code=error.upstreamStatus;
+      if(input.restore){
+        pauseAuto=true;
+        if(code===401){
+          forgetStored();
+          vaultNotice='AgentPhone 未接受已保存的密钥。请从官方设置取得有效密钥后重新连接。';
+          throw new LocalError(401,vaultNotice,'SAVED_KEY_INVALID');
+        }
+        vaultNotice=error instanceof LocalError?error.message:
+          (code===403?'此密钥的项目权限不足，已保留密钥。请核对官方权限后重试。':'未能确认连接；密钥仍在本机，请稍后重试。');
+        if(error instanceof LocalError)throw error;
+        throw new LocalError(code===403?403:code===429?429:502,vaultNotice,code===403?'SAVED_KEY_FORBIDDEN':'SAVED_RETRY');
+      }
+      if(error instanceof LocalError)throw error;
+      if(vault && vault.state().saved)vaultNotice='本次连接没有替换原先保存的密钥。重新启动后可能恢复之前的账号。';
+      if(vault && code===403)throw new LocalError(403,'官方未授予当前密钥访问项目的权限，请核对项目设置。','KEY_FORBIDDEN');
+      throw new LocalError(code===401||code===403?401:code===429?429:502,error instanceof ProviderError?error.message:'未能确认与 AgentPhone 的连接，请重试。');
     }
   }
 

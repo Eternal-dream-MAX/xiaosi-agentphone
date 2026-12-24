@@ -1,9 +1,10 @@
-import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain, session, shell, safeStorage } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { allowRequest, isLocalDocument, mayWriteSanitizedClipboard, officialURL } from './policy.mjs';
 import { createApp } from '../../server.mjs';
+import { createCredentialVault } from './vault.mjs';
 
 const name = 'Xiaosi-AgentPhone 号码管理台';
 const preload = fileURLToPath(new URL('./outbound.cjs', import.meta.url));
@@ -72,9 +73,10 @@ function setMenu() {
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
 }
-function startServer() {
+async function startServer() {
   credential = randomBytes(32).toString('hex');
-  server = createApp({ desktopSession:credential });
+  const credentialVault = await createCredentialVault({ directory:app.getPath('userData'), safeStorage });
+  server = createApp({ desktopSession:credential, credentialVault });
   return new Promise((resolve, reject)=>{
     const running = server;
     running.once('error', reject);
@@ -147,6 +149,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on('window-all-closed',()=>app.quit());
   app.on('before-quit',()=>{quitting=true;retire();});
   app.whenReady().then(async()=>{setMenu();await start();}).catch(()=>{
-    failClosed('无法启动 '+name+'。请重新解压完整应用后再试。');
+    failClosed('无法启动 '+name+'。安装版请重新安装；ZIP 便携版请完整解压后再打开。若仍无法启动，请核对系统版本及所选安装包架构。');
   });
 }

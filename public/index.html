@@ -49,14 +49,17 @@
           <svg class="route-art" viewBox="0 0 360 115" fill="none" aria-hidden="true"><g stroke="currentColor" stroke-width="1.3"><path d="M-14 95H45q10 0 20-10l31-31q9-9 20-9h34q12 0 22 10l16 16q10 10 22 10h57q12 0 20-9l47-47q10-10 22-10h38"/><path d="M-14 105H49q12 0 23-11l31-31q8-8 17-8h26q10 0 18 8l17 17q12 12 26 12h65q12 0 22-10l45-45q12-12 24-12h31"/><path d="M-14 85H42q8 0 17-9l30-30q11-11 25-11h39q16 0 27 11l16 16q8 8 18 8h51q8 0 15-7l49-49q11-11 26-11h39"/></g><g stroke="currentColor" stroke-width="2"><circle cx="122" cy="45" r="4" fill="#e0efff"/><circle cx="225" cy="81" r="4" fill="#e0efff"/></g></svg>
         </div>
         <div class="connect-form">
-          <h3>首次连接</h3>
+          <h3 id="connect-heading">首次连接</h3>
           <div class="step"><span class="step-num">01</span><div><h4>去官方后台取密钥</h4><p>在浏览器打开官方设置，用注册号码时的邮箱登录。验证码只在官网输入，在 Settings（设置）获取 API Key。</p><a href="https://agentphone.ai/settings" target="_blank" rel="noopener noreferrer" aria-label="打开官方设置（在浏览器中打开）">打开官方设置 <span aria-hidden="true">↗</span></a></div></div>
-          <div class="step"><span class="step-num">02</span><div><h4><label for="api-key">粘贴 API Key</label></h4><p id="key-hint">不是邮箱密码，也不是验证码。密钥仅供本次连接使用，退出应用后需重新输入。</p></div></div>
+          <div class="step"><span class="step-num">02</span><div><h4><label for="api-key">粘贴 API Key</label></h4><p id="key-hint">不是邮箱密码或验证码。仅在你自己的电脑上记住密钥；公用电脑请取消勾选。</p></div></div>
           <form id="connect-form" method="post" autocomplete="off">
             <input id="api-key" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="key-hint" placeholder="在这台电脑上粘贴密钥" required>
+            <label class="remember-option" for="remember-key"><input id="remember-key" type="checkbox" checked aria-describedby="remember-help"><span>在这台电脑上安全记住 API Key</span></label>
+            <p class="remember-help" id="remember-help">验证通过后用系统保护保存，下次打开自动连接。不会保存短信或通话内容。</p>
             <p id="connect-error" role="alert" hidden></p>
             <div class="connect-actions"><button id="connect-submit" type="submit" class="button primary">连接我的号码 <span aria-hidden="true">→</span></button><button type="button" class="button plain" id="try-demo">先看演示</button></div>
           </form>
+          <div class="recovery-actions"><button type="button" class="button" id="restore-saved" hidden>使用已保存的连接</button><button type="button" class="text-button" id="forget-saved" hidden>忘记本机密钥</button></div>
           <p class="session-note"><i aria-hidden="true"></i> 不用另注册，不会为你购买或释放号码。</p>
         </div>
       </section>
@@ -72,7 +75,7 @@
           <p>源码启动时请按终端提示操作；不要把密钥发到聊天或 GitHub。离开时关闭本地服务；本页不会保存通信记录。</p>
         </div>
       </details>
-      <footer class="footer"><span><i aria-hidden="true"></i> 本地通信管理台</span><p>真实发送和外呼需要确认，可能产生官方费用；不会自动充值、购买或释放号码。</p><button type="button" class="text-button" id="leave-demo" hidden>退出演示</button><button type="button" class="text-button" id="quit-app" hidden>退出应用</button></footer>
+      <footer class="footer"><span><i aria-hidden="true"></i> 本地通信管理台 · <b id="installed-version">v1.2.0</b></span><p>真实发送和外呼需要确认，可能产生官方费用；不会自动充值、购买或释放号码。</p><button type="button" class="text-button" id="leave-demo" hidden>退出演示</button><button type="button" class="text-button" id="quit-app" hidden>退出应用</button></footer>
     </main>
   </div>
   <noscript><p>请启用 JavaScript 使用号码管理台。</p></noscript>

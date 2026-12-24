@@ -33,11 +33,11 @@ if(initialHash.startsWith("session=")){
     try { window.sessionStorage?.setItem("ap-launch",launch); } catch {}
   }
 }
-Object.assign(state,{desktop:false,sessionMode:"",pane:false,mutating:false,restoreError:"",booting:true,statusUnknown:false});
+Object.assign(state,{rememberChoice:true,vault:null,authVersion:null,recovering:false,recoverOnReturn:false,saveNotice:"",desktop:false,sessionMode:"",pane:false,mutating:false,restoreError:"",booting:true,statusUnknown:false});
 const authHeaders=()=>capability ? {"X-AP-Session":capability} : {};
-function dropSnapshot() {
+function dropSnapshot(preserveUncertain=false) {
   ++sessionRevision;clearTimeout(expiryTimer);++serial; activeRequest?.abort(); state.data=null; state.selected=""; state.error=""; state.notice=""; state.busy=false;
-  clearComposer(); state.unresolvedOutbound=null;settingsUI.reset();
+  clearComposer(); state.unresolvedOutbound=null;if(preserveUncertain)settingsUI.leave();else settingsUI.reset();
   state.directions={messages:"all",calls:"all"}; state.query={messages:"",calls:""}; state.reveal={messages:false,calls:false};
 }
 const workspaceOK=d=>!!d && (d.scopeId===null||(typeof d.scopeId==="string"&&/^[A-Za-z0-9_-]{1,128}$/.test(d.scopeId)))&&typeof d.workspaceVersion==="string"&&/^[a-f0-9]{32}$/.test(d.workspaceVersion);
@@ -49,19 +49,37 @@ function invalidateWorkspaceScope(){
   ++serial;activeRequest?.abort();state.data=null;state.selected="";state.error="";state.notice="";state.busy=false;
   clearWorkspaceInputs(); // Unresolved paid-action reminders remain generic and require reconciliation.
 }
+function readSessionMetadata(out){
+  state.authVersion=workspaceOK(out)?out.workspaceVersion:null;
+  const p=out?.persistence;
+  state.vault=p&&typeof p.available==="boolean"&&typeof p.saved==="boolean"&&typeof p.autoResume==="boolean"
+    ? {available:p.available,saved:p.saved,autoResume:p.autoResume,notice:typeof p.notice==="string"?p.notice:""} : null;
+}
 function accountView() {
-  const shown=state.desktop && state.pane;
+  const shown=state.desktop && state.pane, v=state.vault;
   byId("connect-panel").hidden=!shown; CONTENT.hidden=shown;
   byId("quit-app").hidden=!state.desktop || !capability;
   byId("quit-app").disabled=state.mutating || state.actionBusy;
   byId("leave-demo").hidden=!state.desktop || state.sessionMode!=="demo" || state.pane || !capability;
   byId("account").hidden=!state.desktop || state.pane || !capability;
-  byId("account").textContent=state.sessionMode==="live" ? "断开连接" : "连接账号";
-  byId("account").disabled=state.mutating||state.actionBusy;
+  byId("account").textContent=state.sessionMode==="live" ? (v?.saved?"断开并忘记密钥":"断开连接") : "连接账号";
+  byId("account").disabled=state.mutating||state.actionBusy||state.recovering;
   byId("refresh").hidden=shown;
   byId("try-demo").textContent=state.sessionMode==="demo" ? "返回演示" : "先看演示";
-  for (const id of ["api-key","connect-submit","try-demo"]) byId(id).disabled=state.mutating || !capability;
-  byId("connect-submit").textContent=state.mutating ? "请稍候…" : "连接我的号码 →";
+  const busy=state.mutating||state.recovering||state.booting||!capability;
+  for(const id of ["api-key","connect-submit","try-demo"])byId(id).disabled=busy;
+  byId("remember-key").checked=!!v?.available&&state.rememberChoice;
+  byId("remember-key").disabled=busy||!v?.available;
+  byId("remember-help").textContent=v?.available
+    ?"只保存经系统保护的密钥；下次打开自动连接。取消勾选即仅用于本次。不会保存通信记录。"
+    :"本次未确认系统安全存储可用；连接时仅在内存使用密钥。解锁系统后可重新检测，或退出再打开。";
+  byId("connect-submit").textContent=state.mutating?"请稍候…":v?.available&&byId("remember-key").checked?"连接并安全记住":"仅本次连接";
+  byId("connect-heading").textContent=state.recovering?"正在恢复连接":v?.saved?"已记住本机连接":"连接账号";
+  byId("restore-saved").hidden=!state.desktop||(!v?.saved&&!state.recoverOnReturn&&(!v||v.available));
+  byId("restore-saved").disabled=busy;
+  byId("restore-saved").textContent=state.recovering?"正在检查…":v&&!v.available?"重新检测安全存储":"重试本机连接";
+  byId("forget-saved").hidden=!state.desktop||!v?.saved;
+  byId("forget-saved").disabled=state.mutating||state.actionBusy||!capability;
   byId("connect-error").hidden=!state.restoreError; byId("connect-error").textContent=state.restoreError;
   document.querySelectorAll(".nav [data-view]").forEach(b=>{b.disabled=shown || state.booting || state.mutating || state.actionBusy;});
   return shown;
@@ -74,83 +92,158 @@ async function changeSession(kind){
   if(state.mutating || state.actionBusy || !state.desktop || !capability) return;
   const field=byId("api-key");
   const value=kind==="live" ? field.value.trim() : "";
-  if(kind==="live"&&!value){ field.focus(); return; }
-  field.value="";
-  if(kind==="demo"&&state.sessionMode==="demo"){state.pane=false; state.restoreError=""; if(!state.data) await refresh(""); else render(); byId("view-title").focus?.(); return;}
-
-  dropSnapshot(); state.mutating=true; state.pane=true; state.restoreError=""; render();
+  if(kind==="live"&&!value){field.focus();return;}
+  const remember=!!(kind==="live"&&state.vault?.available&&byId("remember-key").checked);
+  const expected=state.data?.workspaceVersion??state.authVersion;
+  ++recoveryTicket;clearTimeout(retryTimer);field.value="";state.retryWhenOnline=false;state.recoverOnReturn=false;state.saveNotice="";
+  if(kind==="demo"&&state.sessionMode==="demo"){state.pane=false;state.restoreError="";if(!state.data)await refresh("");else render();byId("view-title").focus?.();return;}
+  dropSnapshot();state.recovering=false;state.mutating=true;state.pane=true;state.restoreError="";render();
   const controller=new AbortController(), timeout=setTimeout(()=>controller.abort(),30000);
-  try {
-    const opts={method:kind==="setup"?"DELETE":"POST",cache:"no-store",headers:authHeaders(),signal:controller.signal,referrerPolicy:"same-origin"};
-    if(kind!=="setup"){opts.headers["Content-Type"]="application/json"; opts.body=JSON.stringify(kind==="live"?{apiKey:value}:{demo:true});}
+  try{
+    const headers=authHeaders();
+    if(kind==="setup"&&expected)headers["X-AP-Workspace"]=expected;
+    const opts={method:kind==="setup"?"DELETE":"POST",cache:"no-store",headers,signal:controller.signal,referrerPolicy:"same-origin"};
+    if(kind!=="setup"){opts.headers["Content-Type"]="application/json";opts.body=JSON.stringify(kind==="live"?{apiKey:value,...(remember?{remember:true}:{})}:kind==="leaveDemo"?{leaveDemo:true,expectedWorkspaceVersion:expected}:{demo:true});}
     const res=await fetch("/api/session",opts);
-    if(!res.ok) {
-      if(res.status===400) throw Error("密钥格式不对。请从官方设置复制完整的 API Key，不要输入验证码或邮箱密码。");
-      if(res.status===401) throw Error("官方未接受这把密钥。请回到官方设置，重新复制完整的 API Key。");
-      if(res.status===403) throw Error("本机连接未获授权，或密钥权限不足。请从应用重新打开，再核对官方设置。");
-      if(res.status===429) throw Error("请求太频繁，请稍等片刻再试。");
-      throw Error("暂时无法完成连接操作。请检查网络，再试一次。");
+    if(!res.ok){
+      if(kind==="setup")throw Error("没有确认已忘记本机密钥。请核对当前账号及系统权限后重试。");
+      if(res.status===400)throw Error("密钥格式不对。请从官方设置复制完整的 API Key，不要输入验证码或邮箱密码。");
+      if(res.status===401)throw Error("官方未接受这把密钥。请重新核对 API Key。");
+      if(res.status===403)throw Error("连接未获授权。请核对本机授权或官方项目权限。");
+      if(res.status===429)throw Error("请求太频繁，请稍后再试。");
+      throw Error("连接未确认，请检查网络与系统安全存储后重试。");
     }
     const out=await res.json();
-    if(out?.mode!==kind) throw Error("本机返回了不匹配的连接状态。请重新打开应用。");
-    state.sessionMode=out.mode; state.pane=kind==="setup"; state.mutating=false;
+    if(out?.mode!==(kind==="leaveDemo"?"setup":kind))throw Error("本机连接状态不匹配，请重新打开应用。");
+    readSessionMetadata(out);
+    state.sessionMode=out.mode;state.pane=out.mode==="setup";state.mutating=false;
+    if(kind==="live")state.saveNotice=state.vault?.notice||(remember&&!state.vault?.saved?"未能保存密钥，仅本次连接有效。":state.vault?.saved?"已在本机安全记住，下次打开无需再填。":"仅本次连接，退出后不记住密钥。");
+    if(kind==="leaveDemo"&&state.vault?.saved){await reconcile("manual");return;}
+    if(kind==="setup")state.restoreError=state.vault?.saved?"本次操作未确认清除密钥。":"已断开，本机未保留此密钥。";
     if(state.view!=="overview"){state.view="overview";window.history.replaceState(null,"",window.location.pathname+window.location.search+"#overview");}
     if(!state.pane){await refresh("");byId("view-title").focus?.();}
-    else {render();byId("connect-title").focus?.();}
-  } catch (err) {
-    state.sessionMode="setup"; state.mutating=false; state.pane=true;
-    state.restoreError=err?.name==="AbortError"?"操作超时，连接状态未确认。请重新打开应用核对状态。":(err instanceof TypeError || err instanceof SyntaxError ? "无法连接本机服务，请从应用重新打开。" : err.message);
-    render(); field.focus();
-  } finally {clearTimeout(timeout);}
+    else{render();byId("connect-title").focus?.();}
+  }catch(e){
+    state.sessionMode="setup";state.mutating=false;state.pane=true;
+    state.restoreError=e?.name==="AbortError"?"连接操作超时，状态未确认。请核对本机连接。":(e instanceof TypeError||e instanceof SyntaxError?"无法连接本机服务，请重新打开应用。":e.message);
+    // Re-read public metadata after an uncertain change; never retry the change itself.
+    const rev=sessionRevision;
+    try{const meta=await fetch("/api/status",{headers:authHeaders(),cache:"no-store",signal:controller.signal});
+      if(meta.ok&&rev===sessionRevision){readSessionMetadata(await meta.json());if(kind==="setup"&&state.vault?.notice)state.restoreError+=" "+state.vault.notice;}}catch{}
+    render();field.focus();
+  }finally{clearTimeout(timeout);}
 }
-async function boot() {
-  state.booting=true; state.statusUnknown=false; render();
-  const abort=new AbortController(), timeout=setTimeout(()=>abort.abort(),10000);
-  try {
-    const res=await fetch("/api/status",{cache:"no-store",headers:authHeaders(),signal:abort.signal});
-    const out=await res.json(); state.desktop=out?.desktop===true || !!capability; state.booting=false;
-    if(!res.ok || !["setup","demo","live"].includes(out?.mode) || (state.desktop&&!capability)) {
-      state.pane=state.desktop; state.restoreError="本机连接已失效，请退出后重新打开 Xiaosi-AgentPhone 号码管理台。";
-      if(!state.desktop) throw Error("无法确认本机服务状态。请重新打开应用。");
-      state.sessionMode="setup"; render(); return;
-    }
-    state.sessionMode=out.mode; state.pane=state.desktop&&out.mode==="setup";
-    render(); if(!state.pane){await refresh("");if(state.view==="settings")await settingsUI.load();}
-  } catch {state.booting=false; state.statusUnknown=true; state.error="无法确认本机服务状态。请重新打开应用，或点刷新重试。";render();}
-  finally {clearTimeout(timeout);}
+let serial=0,activeRequest,expiryTimer,lastAccess=0,sessionRevision=0,recoveryTicket=0,retryTimer;
+const IDLE_MS=30*60*1000;
+function maskForRecovery(message,allowAgain=true){
+  // Keep only the generic unresolved-action flag. Do not restore private drafts or pending writes.
+  const unresolved=state.unresolvedOutbound;
+  dropSnapshot(true);state.unresolvedOutbound=unresolved;
+  state.sessionMode="setup";state.pane=true;state.recoverOnReturn=allowAgain;state.saveNotice="";
+  state.restoreError=message;byId("api-key").value="";render();
 }
-let serial = 0;
-let activeRequest;
-let expiryTimer;
-let sessionRevision=0;
-function markAccess(){
-  clearTimeout(expiryTimer); if(!state.desktop || state.sessionMode!=="live")return;
-  expiryTimer=setTimeout(()=>{ if(state.sessionMode==="live"&&!state.closed){dropSnapshot();beginConnect();state.restoreError="为保护通信隐私，已隐藏长时间未刷新的记录。请重新连接。";render();} },30*60*1000);
+function restoreMessage(code,status){
+  if(status===401||code==="SAVED_KEY_INVALID")return "已保存的密钥未获官方认可，可能已撤销。请在官网核对后输入有效密钥。";
+  if(code==="SAVED_KEY_FORBIDDEN")return "当前项目不允许此密钥读取号码，请核对权限后重试。";
+  if(code==="SAVED_KEY_UNAVAILABLE")return "系统安全存储暂不可用。解锁本机后重试，或重新填写密钥。";
+  if(code==="SESSION_CHANGED")return "连接已在其他窗口改变。请重新核对本机连接。";
+  if(status===429)return "官方请求受限。请稍后重试，不需要重复填写密钥。";
+  if(status===403)return "本机授权失效，请关闭并重新打开应用。";
+  return "暂时无法验证已保存的连接。请检查网络后重试，不需要重新填写密钥。";
 }
-async function checkReturning(){
-  if(!state.desktop || state.closed || state.mutating || state.actionBusy || state.pane || !capability || state.sessionMode!=="live")return;
-  const rev=sessionRevision;
-  const controller=new AbortController(), time=setTimeout(()=>controller.abort(),10000);
+// This path can only read status/overview and restore the saved credential. No write preview or
+// confirmation is retained or retried. Server-side generation checks fence other windows.
+async function reconcile(reason="return"){
+  if(state.closed||state.mutating||state.actionBusy||state.recovering)return;
+  if(reason==="return"&&(!state.desktop||!capability||state.sessionMode==="demo"||(state.pane&&!state.recoverOnReturn)))return;
+  if(reason!=="boot"&&document.visibilityState==="hidden")return;
+  let rev=sessionRevision;const ticket=++recoveryTicket;clearTimeout(retryTimer);
+  state.recovering=true;state.retryWhenOnline=false;
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),20000);
   try{
-    const res=await fetch("/api/status",{headers:authHeaders(),cache:"no-store",signal:controller.signal});
-    const out=await res.json();
-    if(rev!==sessionRevision || state.mutating || state.closed)return;
-    if(res.ok && out?.mode==="live" && workspaceOK(out)){
-      if(state.data && !sameWorkspace(state.data,out)){
-        settingsUI.leave();invalidateWorkspaceScope();render();await refresh("");
-        if(state.view==="settings")await settingsUI.load();
+    const r=await fetch("/api/status",{cache:"no-store",headers:authHeaders(),signal:ctrl.signal});
+    let out=await r.json();if(rev!==sessionRevision||state.closed||state.mutating)return;
+    state.desktop=out?.desktop===true||!!capability;
+    state.booting=false;
+    if(!r.ok||!["setup","demo","live"].includes(out?.mode)||(state.desktop&&(!capability||!workspaceOK(out)))){
+      if(state.desktop){maskForRecovery("本机授权未确认，请退出并重新打开应用。",false);return;}
+      throw Error();
+    }
+    readSessionMetadata(out);
+    if(out.mode==="setup"&&state.desktop){
+      maskForRecovery(state.vault?.notice||"",false);rev=sessionRevision;
+      const manual=reason==="manual"||reason==="retry";
+      if(reason==="manual"&&state.vault&&!state.vault.available&&workspaceOK(out)){
+        const checked=await fetch("/api/session",{method:"POST",headers:{...authHeaders(),"Content-Type":"application/json"},body:JSON.stringify({checkStorage:true,expectedWorkspaceVersion:out.workspaceVersion}),cache:"no-store",referrerPolicy:"same-origin",signal:ctrl.signal});
+        const meta=await checked.json();if(rev!==sessionRevision||state.closed||state.mutating)return;
+        if(!checked.ok||meta?.mode!=="setup"||!sameWorkspace(meta,out)){state.restoreError="未确认本机安全存储，请退出并重新打开应用。";return;}
+        out=meta;readSessionMetadata(out);
+        if(!state.vault?.available){state.restoreError="系统安全存储仍不可用。请解锁当前系统账户后重试；也可以仅本次连接。";return;}
+        if(!state.vault.saved){state.restoreError="系统安全存储已就绪，可选择记住密钥后连接。";return;}
+      }
+      if(state.vault?.saved&&(state.vault.autoResume||manual)&&workspaceOK(out)){
+        state.restoreError="正在用本机保存的密钥重新验证，只读取账号，不会发短信或拨号。";render();
+        const restored=await fetch("/api/session",{method:"POST",headers:{...authHeaders(),"Content-Type":"application/json"},body:JSON.stringify({restore:true,expectedWorkspaceVersion:out.workspaceVersion}),cache:"no-store",referrerPolicy:"same-origin",signal:ctrl.signal});
+        const info=await restored.json();
+        if(rev!==sessionRevision||state.closed||state.mutating)return;
+        if(!restored.ok||info?.mode!=="live"||!workspaceOK(info)){
+          state.restoreError=restoreMessage(info?.code,restored.status);state.retryWhenOnline=restored.status>=500&&info?.code==="SAVED_RETRY";
+          // At most one delayed retry of a transient outage. Never retry 401/403, a
+          // locked keychain, rate limits or a paid write on a timer.
+          if(restored.status>=500&&info?.code==="SAVED_RETRY"&&reason!=="retry"){
+            retryTimer=setTimeout(()=>{if(ticket===recoveryTicket&&state.pane&&state.vault?.saved&&document.visibilityState!=="hidden")void reconcile("retry");},20000);
+          }
+          state.recoverOnReturn=false;
+          try{const meta=await fetch("/api/status",{cache:"no-store",headers:authHeaders(),signal:ctrl.signal});
+            if(meta.ok&&rev===sessionRevision)readSessionMetadata(await meta.json());}catch{}
+          return;
+        }
+        readSessionMetadata(info);state.sessionMode="live";state.pane=false;state.restoreError="";
+        state.saveNotice="已使用本机密钥重新连接，当前为默认账号范围。先前操作不会重发，如回执不明请先核对官方记录。";
+        await refresh("");if(state.view==="settings"&&!state.pane)await settingsUI.load();
       }
       return;
     }
-    dropSnapshot();state.sessionMode="setup";state.pane=true;state.restoreError="上次连接已结束，请重新连接。";render();
+    if(state.data&&(!sameWorkspace(state.data,out)||state.data.mode!==out.mode)){
+      settingsUI.leave();invalidateWorkspaceScope();
+    }
+    state.sessionMode=out.mode;state.pane=false;state.recoverOnReturn=false;state.restoreError="";state.statusUnknown=false;
+    if(!state.data||reason==="boot"||reason==="manual"){await refresh("");if(state.view==="settings"&&!state.pane)await settingsUI.load();}
   }catch{
-    if(rev===sessionRevision&&!state.mutating&&!state.closed){dropSnapshot();state.sessionMode="setup";state.pane=true;state.restoreError="无法确认连接，已隐藏原先的记录。请重新连接。";render();}
-  }finally{clearTimeout(time);}
+    if(rev!==sessionRevision||state.closed||state.mutating)return;
+    if(state.desktop||capability){state.desktop=true;maskForRecovery("本机连接暂时不可用，旧记录已隐藏。恢复后可重试，不会自动重发任何操作。");}
+    else{state.statusUnknown=true;state.error="无法确认本机服务状态，点刷新重试。";}
+  }finally{clearTimeout(timer);if(ticket===recoveryTicket){state.recovering=false;state.booting=false;render();}}
+}
+function markAccess(){
+  lastAccess=Date.now();clearTimeout(expiryTimer);
+  if(!state.desktop||state.sessionMode!=="live")return;
+  const idle=()=>{
+    if(state.closed||state.sessionMode!=="live")return;
+    if(state.mutating||state.actionBusy||state.recovering){expiryTimer=setTimeout(idle,3000);return;}
+    maskForRecovery(state.vault?.saved?"已隐藏长时间未刷新的记录，返回窗口时会重新核对账号。":"仅本次连接已闲置，请重新输入密钥。",!!state.vault?.saved);
+    // A focused-but-unattended computer is not evidence the person returned.
+    // Keep the snapshot masked; only activation or an explicit retry may reveal it.
+  };
+  expiryTimer=setTimeout(idle,IDLE_MS);
+}
+function checkReturning(){
+  if(state.sessionMode==="live"&&lastAccess&&Date.now()-lastAccess>=IDLE_MS&&!state.actionBusy&&!state.mutating&&!state.recovering){
+    maskForRecovery("正在核对本机连接，已隐藏旧记录。",true);
+  }
+  return reconcile("return");
 }
 window.addEventListener("focus",checkReturning);
+function onPresent(e){
+  if(e.isTrusted!==true||!state.pane||!state.recoverOnReturn||!state.vault?.saved||
+    e.target?.closest?.("button,input,a,select,textarea,label,[contenteditable]"))return;
+  void checkReturning();
+}
+window.addEventListener("pointerdown",onPresent);
+window.addEventListener("keydown",onPresent);
 window.addEventListener("pageshow",e=>{if(e.persisted)checkReturning();});
+window.addEventListener("online",()=>{if(state.pane&&state.vault?.saved&&!state.mutating&&!state.recovering&&state.retryWhenOnline)void reconcile("manual");});
 document.addEventListener?.("visibilitychange",()=>{if(document.visibilityState==="visible")checkReturning();});
-
 const DASHBOARD = "https://agentphone.ai/dashboard";
 const fmtNumber = new Intl.NumberFormat("zh-CN");
 const fmtDate = new Intl.DateTimeFormat("zh-CN", { year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hour12:false });
@@ -649,7 +742,7 @@ function render() {
     document.querySelectorAll(".nav [data-view]").forEach(b=>{b.removeAttribute("aria-current");});
     byId("mode").dataset.mode=state.sessionMode==="demo"?"demo":"setup";
     modeLabel.textContent=state.sessionMode==="demo"?"演示模式":"本机连接";
-    byId("context").textContent=state.mutating?"正在更新本机连接…":"只在这台电脑上连接你的号码。";
+    byId("context").textContent=state.recovering?"正在检查本机连接…":state.mutating?"正在更新本机连接…":"只在这台电脑上连接你的号码。";
     byId("updated").textContent="";byId("setup-guide").hidden=true;byId("error").hidden=true;
     CONTENT.replaceChildren();CONTENT.setAttribute("aria-busy","false");return;
   }
@@ -677,6 +770,7 @@ function render() {
     context.textContent = [failed.length && ("未能同步：" + names(failed) + "。"),warned.length && ("部分记录未显示：" + names(warned) + "。")].filter(Boolean).join(" ");
   }
   else if(mode==="live") context.textContent = "已从官方接口读取 · 时间按本机时区显示";
+  if(d?.mode==="live"&&state.saveNotice)context.textContent+=" "+state.saveNotice;
   if (!state.busy && state.notice) context.textContent += " " + state.notice;
   if(state.view!=="settings"&&d?.scopeId)context.textContent+=" · 当前子账号："+d.scopeId;
   if(state.unresolvedOutbound)context.textContent += " 上次通信结果未确认，请到短信或通话页核对；切换页面或刷新不会解除提醒。";
@@ -725,8 +819,10 @@ async function refresh(id = state.selected) {
     const d=await res.json();
     if (run!==serial) return;
     if(!res.ok && state.desktop && (res.status===403 || (res.status===409 && ["SESSION_REQUIRED","SESSION_CHANGED"].includes(d?.code)) || d?.mode==="setup")){
-      dropSnapshot();state.sessionMode="setup";state.pane=true;
-      state.restoreError=res.status===403?"本机授权已失效，请从应用重新打开。":"连接状态已改变或号码不可用。请重新连接，不再展示之前的记录。";render();return false;
+      const canRecover=res.status!==403&&!!state.vault?.saved;
+      maskForRecovery(res.status===403?"本机授权已失效，请重新打开应用。":"连接状态已改变，已隐藏旧数据。",canRecover);
+      if(canRecover&&!state.recovering)await reconcile("return");
+      return false;
     }
     if(!res.ok) throw new Error(typeof d.error==="string"? d.error : "无法读取号码数据，请稍后重试。");
     if(!d || !["demo","live"].includes(d.mode) || !Array.isArray(d.numbers) || !Array.isArray(d.messages) || !Array.isArray(d.calls)) throw new Error("服务返回的数据格式不正确。");
@@ -753,12 +849,13 @@ document.querySelectorAll(".nav [data-view]").forEach(button => button.addEventL
 byId("skip").addEventListener("click",event=>{event.preventDefault();byId("main").focus();});
 byId("refresh").addEventListener("click",async()=>{
   if(state.busy||state.booting||state.actionBusy)return;
-  if(state.statusUnknown)await boot();else if(state.view==="settings"){await refresh();await settingsUI.load();}else await refresh();
+  if(state.statusUnknown)await reconcile("boot");else if(state.view==="settings"){await refresh();await settingsUI.load();}else await refresh();
 });
 byId("account").addEventListener("click",()=>{if(state.sessionMode==="live")changeSession("setup");else beginConnect();});
-byId("leave-demo").addEventListener("click",()=>changeSession("setup"));
+byId("leave-demo").addEventListener("click",()=>changeSession("leaveDemo"));
 byId("quit-app").addEventListener("click",async()=>{
   if(!state.desktop || !capability || state.mutating || state.actionBusy) return;
+  clearTimeout(retryTimer);
   const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),10000);
   state.mutating=true;render();
   try {
@@ -769,9 +866,12 @@ byId("quit-app").addEventListener("click",async()=>{
   } catch {state.restoreError="未能确认应用已退出，请重试。"; if(!state.pane)state.error=state.restoreError;}
   finally{clearTimeout(timer);state.mutating=false;render();}
 });
+byId("remember-key").addEventListener("change",()=>{state.rememberChoice=byId("remember-key").checked;render();});
+byId("restore-saved").addEventListener("click",()=>state.sessionMode==="demo"?changeSession("leaveDemo"):reconcile("manual"));
+byId("forget-saved").addEventListener("click",()=>changeSession("setup"));
 byId("try-demo").addEventListener("click",()=>changeSession("demo"));
 byId("connect-form").addEventListener("submit",event=>{event.preventDefault();changeSession("live");});
 window.addEventListener("pagehide",()=>{byId("api-key").value="";});
 const start = window.location.hash.slice(1);
 if(Object.hasOwn(headings,start)) state.view=start;
-boot();
+reconcile("boot");

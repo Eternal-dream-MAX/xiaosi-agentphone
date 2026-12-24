@@ -25,9 +25,9 @@ import zipfile
 from native_brand import embed_windows_logo, icns, png, rasterize
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 # Native build sequence stays ahead of earlier private builds; user-facing semver resets.
-MAC_BUILD_VERSION = "161"
+MAC_BUILD_VERSION = "162"
 ELECTRON = "45.8.2"
 APP = "Xiaosi-AgentPhone 号码管理台"
 RELEASE_NAME = "Xiaosi-AgentPhone"
@@ -40,7 +40,7 @@ TARGETS = {
 }
 SOURCE = (
     "server.mjs", "local-start.mjs", "public/index.html", "public/styles.css", "public/app.js", "public/settings.js", "public/brand-mark.svg",
-    "desktop/electron/main.mjs", "desktop/electron/policy.mjs", "desktop/electron/outbound.cjs",
+    "desktop/electron/main.mjs", "desktop/electron/vault.mjs", "desktop/electron/policy.mjs", "desktop/electron/outbound.cjs",
 )
 FUSE_MARK = b"dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX"
 # Electron's documented Fuse v1 settings: RunAsNode, NodeOptions incl. extra

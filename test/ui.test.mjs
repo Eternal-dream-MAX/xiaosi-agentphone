@@ -38,19 +38,19 @@ async function wait(check) {
   const until=Date.now()+2500;
   while (!check()) { if(Date.now()>until) throw Error('Timed out waiting for UI'); await new Promise(r=>setTimeout(r,10)); }
 }
-async function app(t, desktop=false, provider=null) {
+async function app(t, desktop=false, provider=null, options={}) {
   const launch='test-launch-capability-only-000000000000000';
-  let fetchCount=0;
+  let fetchCount=0;const upstream=[];
   const fetchImpl=async(url,opts)=>{
     if(!desktop) throw Error('Unexpected external request in demo');
-    fetchCount++;
+    fetchCount++;upstream.push([new URL(url).pathname,opts.method]);
     if(opts.headers.Authorization!=='Bearer desktop-fixture-key') return Response.json({}, {status:401});
     if(provider)return provider(url,opts);
     if(new URL(url).pathname==='/v1/numbers') return Response.json({data:[{id:'desk_fixture',phoneNumber:'+12025550147',status:'active'}]});
     if(new URL(url).pathname==='/v1/usage') return Response.json({stats:{callsLast30d:0}});
     return Response.json({data:[]});
   };
-  const server=createApp({apiKey:'',fetchImpl,...(desktop?{desktopSession:launch}:{})});
+  const server=createApp({apiKey:'',fetchImpl,...options.server,...(desktop?{desktopSession:launch}:{})});
   server.listen(0,'127.0.0.1'); await once(server,'listening');
   t.after(async()=>{ await new Promise(resolve=>server.close(resolve)); });
   const base='http://127.0.0.1:'+server.address().port;
@@ -60,9 +60,9 @@ async function app(t, desktop=false, provider=null) {
   assert.deepEqual(nav.map(n=>n.dataset.view),routes,'the native navigation must expose all six views');
   Object.assign(document, {createElement:e,createTextNode:s=>Object.assign(e('text'),{textContent:s}),getElementById:k=>ids[k],querySelectorAll:()=>nav});
   let hash=desktop?'#session='+launch:'', hashChanged;
-  const memory=new Map();
+  const memory=new Map(),events=new Map(),idleTimers=[];document.hasFocus=()=>true;document.visibilityState='visible';
   const window={location:{pathname:'/',search:''}, history:{replaceState:(_,__,path)=>{hash=new URL(path,base).hash;}},
-    sessionStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)}, addEventListener:(key,fn)=>{if(key==='hashchange') hashChanged=fn;}};
+    sessionStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)}, addEventListener:(key,fn)=>{events.set(key,fn);if(key==='hashchange') hashChanged=fn;}};
   Object.defineProperty(window.location,'hash',{get:()=>hash,set:value=>{ hash='#'+String(value).replace(/^#/,''); hashChanged?.(); }});
   let copied='', intercept=null;
   const requests=[];
@@ -79,14 +79,14 @@ async function app(t, desktop=false, provider=null) {
     requests.push(route);
     return (intercept && await intercept(route)) || fetch(new URL(route,base),opts);
   };
-  vm.runInNewContext(js,{document,window,fetch:fetchUI,navigator:{clipboard:{writeText:async x=>{ copied=x; }}},Intl,URLSearchParams,AbortController,SyntaxError,TypeError,setTimeout:(...args)=>setTimeout(...args).unref(),clearTimeout},{filename:'public/app.js'});
-  await wait(()=>ids.mode.dataset.mode===(desktop?'setup':'demo'));
+  vm.runInNewContext(js,{document,window,fetch:fetchUI,navigator:{clipboard:{writeText:async x=>{ copied=x; }}},Intl,URLSearchParams,AbortController,SyntaxError,TypeError,setTimeout:(f,ms,...args)=>{if(ms===30*60*1000)idleTimers.push(f);return setTimeout(f,ms,...args).unref();},clearTimeout},{filename:'public/app.js'});
+  await wait(()=>ids.mode.dataset.mode===(options.initial??(desktop?'setup':'demo'))&&(!desktop||options.initial==='live'||!ids['connect-submit'].disabled));
   const content=ids.content;
   const find=(predicate)=>{const node=content.all(predicate)[0]; assert.ok(node,'expected rendered control'); return node;};
   const label=x=>find(n=>n.attrs['aria-label']===x);
   const button=x=>find(n=>n.tag==='button' && n.textContent===x);
   const go=async v=>{await nav.find(x=>x.dataset.view===v).fire('click');assert.equal(nav.find(x=>x.attrs['aria-current']==='page')?.dataset.view,v);};
-  return {base,ids,content,document,requests,go,find,label,button,memory,window,fetchCount:()=>fetchCount,copy:()=>copied, next:fn=>{intercept=fn;}, refresh:async()=>{await ids.refresh.fire('click'); await wait(()=>ids.content.attrs['aria-busy']==='false');}};
+  return {base,ids,content,document,requests,upstream,fireIdle:()=>idleTimers.at(-1)?.(),emit:(name,event={})=>events.get(name)?.(event),go,find,label,button,memory,window,fetchCount:()=>fetchCount,copy:()=>copied, next:fn=>{intercept=fn;}, refresh:async()=>{await ids.refresh.fire('click'); await wait(()=>ids.content.attrs['aria-busy']==='false');}};
 }
 
 test('six views, active navigation and skip focus, read-only billing exit and safe demo connection',async t=>{
@@ -491,4 +491,93 @@ test('SMS readiness is read-only and distinguishes parent registration from chil
   assert.ok(requests.some(q=>q.scope==='child_fixture'&&q.path==='/v1/numbers'));
   assert.ok(requests.every(q=>q.method==='GET'&&!q.path.startsWith('/v1/register')));
   assert.equal(a.requests.filter(x=>x.startsWith('/api/outbound/')).length,0);
+});
+
+
+// The vault in these renderer tests is deliberately an in-memory sentinel, NOT an OS
+// keychain. Native adapter behaviour and actual opaque on-disk storage have separate tests.
+function syntheticVault(initial=false,available=true){
+  let saved=initial;let writes=0;
+  return {state:()=>({available,saved}),read:async()=>({key:'desktop-fixture-key',rotate:false}),
+    seal:async()=>Buffer.from('opaque-fixture'),put:()=>{saved=true;writes++;},forget:()=>{saved=false;},
+    count:()=>writes};
+}
+const connected=a=>wait(()=>a.ids.mode.dataset.mode==='live'&&a.ids['connect-panel'].hidden&&a.ids.content.attrs['aria-busy']==='false');
+const connectFixture=async a=>{
+  a.ids['api-key'].value='desktop-fixture-key';await a.ids['connect-form'].fire('submit',{preventDefault(){}});
+  await connected(a);
+};
+test('installed UI: remember once; restart uses no input; buttons express quit versus forgetting',async t=>{
+  const vault=syntheticVault();const server={credentialVault:vault};
+  const a=await app(t,true,null,{server});
+  assert.equal(a.ids['remember-key'].checked,true);assert.equal(a.ids['connect-submit'].textContent,'连接并安全记住');
+  await connectFixture(a);assert.equal(vault.state().saved,true);assert.equal(vault.count(),1);
+  assert.match(a.ids.account.textContent,/断开并忘记/);
+  await a.ids['quit-app'].fire('click');await wait(()=>a.ids['view-title'].textContent==='应用已退出');
+  assert.equal(vault.state().saved,true);const b=await app(t,true,null,{server,initial:'live'});await connected(b);
+  assert.equal(b.ids['api-key'].value,'');assert.equal(vault.count(),1);
+  assert.deepEqual(b.requests.slice(0,3),['/api/status','/api/session','/api/overview']);
+  assert.ok(b.upstream.length>0&&b.upstream.every(([,method])=>method==='GET'));
+  assert.doesNotMatch(JSON.stringify([...b.memory]),/desktop-fixture-key/);
+  await b.ids.account.fire('click');await wait(()=>!b.ids['connect-panel'].hidden&&!b.ids['connect-submit'].disabled);
+  assert.equal(vault.state().saved,false);assert.equal(b.ids['forget-saved'].hidden,true);
+  const c=await app(t,true,null,{server});assert.deepEqual(c.requests,['/api/status']);assert.equal(c.fetchCount(),0);
+});
+test('installed UI: unchecked and unavailable storage never promise to remember; no store write',async t=>{
+  for(const available of [true,false]){
+    const v=syntheticVault(false,available),a=await app(t,true,null,{server:{credentialVault:v}});
+    assert.equal(a.ids['remember-key'].disabled,!available);assert.equal(a.ids['remember-key'].checked,available);
+    if(available){a.ids['remember-key'].checked=false;await a.ids['remember-key'].fire('change');}
+    assert.equal(a.ids['connect-submit'].textContent,'仅本次连接');await connectFixture(a);
+    assert.equal(a.ids.account.textContent,'断开连接');assert.equal(v.count(),0);
+  }
+});
+test('installed UI: restricted key remains, demo never touches the official service and leaving restores with reads only',async t=>{
+  let code=403;const v=syntheticVault(true),a=await app(t,true,(url)=>Response.json(new URL(url).pathname==='/v1/usage'?{stats:{callsLast30d:0}}:{data:[]},{status:code}),{server:{credentialVault:v}});
+  assert.equal(v.state().saved,true);assert.match(a.ids['connect-error'].textContent,/权限/);const n=a.fetchCount();
+  for(let i=0;i<10;i++)await a.emit('focus');assert.equal(a.fetchCount(),n);
+  await a.ids['try-demo'].fire('click');await wait(()=>a.ids.mode.dataset.mode==='demo'&&a.ids.content.attrs['aria-busy']==='false');
+  assert.equal(a.fetchCount(),n);assert.equal(v.state().saved,true);
+  code=200;await a.ids['leave-demo'].fire('click');await connected(a);
+  assert.equal(a.ids['api-key'].value,'');assert.equal(v.count(),0);assert.equal(v.state().saved,true);
+  assert.ok(a.upstream.every(([,method])=>method==='GET'));
+});
+test('installed UI: revoked key stops automatically; retries and old numbers disappear',async t=>{
+  const v=syntheticVault(true);const a=await app(t,true,()=>Response.json({},{status:401}),{server:{credentialVault:v}});
+  assert.equal(a.ids['restore-saved'].hidden,true);assert.equal(v.state().saved,false);
+  assert.match(a.ids['connect-error'].textContent,/撤销|未获官方认可/);
+  for(let i=0;i<20;i++)await a.emit('focus');assert.equal(a.fetchCount(),1);
+  assert.doesNotMatch(a.content.textContent,/555-0147/);
+});
+
+test('focused unattended desktop remains masked after the privacy timer; first genuine return reads only',async t=>{
+  const vault=syntheticVault(true),a=await app(t,true,null,{server:{credentialVault:vault},initial:'live'});await connected(a);
+  const before=a.fetchCount();a.fireIdle();
+  assert.equal(a.ids['connect-panel'].hidden,false);assert.doesNotMatch(a.content.textContent,/555-0147/);assert.equal(vault.state().saved,true);
+  await a.emit('pointerdown',{isTrusted:false});await new Promise(r=>setTimeout(r,25));assert.equal(a.fetchCount(),before);
+  await a.emit('pointerdown',{isTrusted:true,target:{closest:()=>({})}});assert.equal(a.fetchCount(),before,'never preempt an explicit forget or new key');
+  await a.emit('keydown',{isTrusted:true});await connected(a);assert.match(a.content.textContent,/555-0147/);
+  assert.ok(a.upstream.every(([,method])=>method==='GET'));assert.equal(vault.count(),0);
+});
+
+test('rate-limit retains key; network-online or focus must not bypass provider backoff',async t=>{
+  const v=syntheticVault(true),a=await app(t,true,()=>Response.json({},{status:429}),{server:{credentialVault:v}});
+  assert.equal(v.state().saved,true);assert.match(a.ids['connect-error'].textContent,/请求受限/);
+  await a.emit('online');await a.emit('focus');await new Promise(r=>setTimeout(r,20));
+  assert.equal(a.fetchCount(),1);
+});
+
+test('unlock at first use: user can probe OS storage without a stored key or a single provider read',async t=>{
+  const v=syntheticVault(false,false);let unlocked=false;
+  v.state=()=>({saved:false,available:unlocked});v.refreshAvailability=async()=>{unlocked=true;return true;};
+  const a=await app(t,true,null,{server:{credentialVault:v}});
+  assert.equal(a.ids['restore-saved'].hidden,false);assert.equal(a.ids['restore-saved'].textContent,'重新检测安全存储');
+  assert.equal(a.ids['remember-key'].checked,false);
+  await a.ids['restore-saved'].fire('click');await wait(()=>a.ids['remember-key'].checked&&!a.ids['connect-submit'].disabled);
+  assert.equal(a.fetchCount(),0);assert.equal(v.count(),0);assert.match(a.ids['connect-error'].textContent,/安全存储已就绪/);
+});
+
+test('visible app version identifies the installed copy and cannot drift from package metadata',async()=>{
+  const {version}=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
+  assert.equal(html.match(/id="installed-version">v([^<]+)</)?.[1],version);
 });
