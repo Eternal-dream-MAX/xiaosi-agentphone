@@ -9,7 +9,7 @@ v1.2.0 使用系统安装包，**不是解压即用 ZIP**。这是独立的第�
 | Windows 64 位，Intel / AMD | Windows-X64.msi | 开始菜单 → Xiaosi-AgentPhone |
 | Windows 64 位，ARM | Windows-ARM64.msi | 同上 |
 
-**签名状态：目前的候选安装包没有发行者证书。** macOS 内部应用是 ad hoc 签名，PKG 未被 Developer ID Installer 签名、未公证；Windows 安装包及品牌化可执行文件没有这个项目的 Authenticode 签名。文件散列匹配不代表系统已信任发布者。若 macOS Gatekeeper、组织策略或 Windows 安全提示阻止安装，请停止并等待可信签名发行版；不要关闭安全保护。无证书和公证材料时不能承诺公众设备双击即可通过验证。
+**签名状态：v1.2.0 安装包没有发行者证书。** macOS 内部应用是 ad hoc 签名，PKG 未被 Developer ID Installer 签名、未公证；Windows 安装包及品牌化可执行文件没有这个项目的 Authenticode 签名。文件散列匹配不代表系统已信任发布者。若 macOS Gatekeeper、组织策略或 Windows 安全提示阻止安装，请停止并等待可信签名发行版；不要关闭安全保护。无证书和公证材料时不能承诺公众设备双击即可通过验证。
 
 ### 操作
 
@@ -55,3 +55,7 @@ run 51588550405 的 Windows x64/ARM64 安装均已达到三方 11/11 源字节�
 
 第三轮 Windows x64 精确安装复验已经实际通过 MSI 注册、窗口、修复、拒降级、GUID 卸载与重装；仅 Programs and Features 测试 PowerShell 脚本误用了不分大小写自动变量 `$Matches`，其随后被正则 `-match` 写成 Hashtable，导致数组追加失败（run 51590279089）。修正为独立数组和无副作用的 Regex.IsMatch，增加使用同一真实 PowerShell 解析函数的 5 组合成正反例；Windows ARM64 同一轮另一次冷起 Shell 命名空间超出 30 秒，诊断器改为只列名称、仅读取精确目标的详细字段，使用固定阶段记号和 90 秒明确上界；超时仍保留未验证失败而不是空列表。以上不改安装器或产品文件，也不把测试错误及 Shell 迟滞当成 Windows 系统或安装器注册失败。
 Windows 视觉证据只捕获经进程与 HWND 所有权确认的应用窗口 `PrintWindow(PW_RENDERFULLCONTENT)`，排除桌面/OOBE/任务栏，验证画面非空；捕获仍失败是视觉证据未通过，不允许更改或选择系统隐私权限来消除遮挡。自动非空判定也不能替代真正的截图肉眼验收。
+
+### v1.2.0 发行验收记录
+
+已通过的四架构安装包是 [run 51588550405](https://github.com/Eternal-dream-MAX/xiaosi-agentphone/actions/runs/51588550405) 的原始工件：[run 51591966469](https://github.com/Eternal-dream-MAX/xiaosi-agentphone/actions/runs/51591966469) 对**同一字节** Windows MSI 复验通过注册、标准卸载入口、实际启动窗口、修复、降级拒绝、卸载数据保留与重装。macOS 15 Intel/Apple Silicon 的系统安装生命周期和各平台隔离原界面/真实系统密钥库三进程门禁均在 run 51588550405 通过。额外 macOS 26 runner 未启动即取消，不作为测试通过；Windows x64 环境为 Windows Server 2025，ARM64 为 Windows 11。合成数据实验不是实际账户或收费通信端到端验收。安装包及 SHA-256 校验清单请以 [v1.2.0 Releases](https://github.com/Eternal-dream-MAX/xiaosi-agentphone/releases/tag/v1.2.0) 为准。
