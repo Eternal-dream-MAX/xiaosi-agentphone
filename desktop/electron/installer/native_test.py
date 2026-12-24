@@ -93,7 +93,7 @@ def mac():
     assert parent_before==appdir() and sentinel.read_text()=='keep'
 
 def windows():
-    from windows_inventory import code,inspect,verify_installed,verify_absent,programs_shell,verify_shell
+    from windows_inventory import code,inspect,verify_installed,verify_absent,programs_shell,verify_shell,capture_owned_window
     dest=Path(os.environ['LOCALAPPDATA'])/'Programs/Xiaosi-AgentPhone'
     profile=Path(os.environ['APPDATA'])/name
     shortcut=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Xiaosi-AgentPhone.lnk'
@@ -143,8 +143,7 @@ def windows():
             call([ps,'-NoProfile','-Command',f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'));if((Get-Process -Id {pid}).MainWindowTitle -cne $t){{exit 1}}"])
             port=output([ps,'-NoProfile','-Command',f"(Get-NetTCPConnection -State Listen -OwningProcess {pid}|Where-Object LocalAddress -eq '127.0.0.1').LocalPort"])
             app_http(int(port))
-            screenshot=str(tmp/'installed-window.png').replace("'","''")
-            call([ps,'-NoProfile','-Command',"Add-Type -AssemblyName System.Windows.Forms;Add-Type -AssemblyName System.Drawing;$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$im=New-Object Drawing.Bitmap $b.Width,$b.Height;$g=[Drawing.Graphics]::FromImage($im);$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$im.Save('"+screenshot+"',[Drawing.Imaging.ImageFormat]::Png);$g.Dispose();$im.Dispose()"])
+            capture_owned_window(ps,pid,tmp/'installed-window.png',name)
         finally:
             call([ps,'-NoProfile','-Command',f"$p=Get-Process -Id {pid};$p.CloseMainWindow()|Out-Null;if(!$p.WaitForExit(25000)){{exit 1}}"])
     gate('shortcut, exact application window, PID loopback source and screenshot',window)

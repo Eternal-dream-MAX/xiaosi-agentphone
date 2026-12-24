@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   # A scoped verifier-only replay must not cancel earlier Mac ARM native queues.
-  group: native-validation-v3-${{ github.workflow }}-${{ github.ref }}
+  group: native-validation-v4-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   preflight:
@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       same_candidate: ${{ steps.scope.outputs.same_candidate }}
+      windows_only: ${{ steps.scope.outputs.windows_only }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -47,7 +48,26 @@ jobs:
                   same=actual==tree and ancestor and bool(changes) and changes<=allowed
               except (OSError,ValueError,subprocess.CalledProcessError):
                   same=False
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('same_candidate='+str(same).lower()+'\n')
+          # Native macOS 15 on both architectures already passed three gates on
+          # the exact original package bytes. This short-lived follow-up repairs
+          # only the Windows Shell acceptance script; keep V3's Mac26 pending
+          # instead of launching a redundant candidate.
+          windows_only=False
+          if same:
+              parent='9d2d94e533b213f82bb9724a3795d27d0fc7b009'
+              local_allowed={'.github/workflows/installer-validation.yml',
+                  'desktop/electron/installer/windows-programs.ps1','desktop/electron/installer/windows_inventory.py',
+                  'desktop/electron/installer/native_test.py','docs/INSTALLERS.md'}
+              try:
+                  ancestor=subprocess.run(['git','merge-base','--is-ancestor',parent,'HEAD']).returncode==0
+                  changes=set(subprocess.check_output(['git','diff','--name-only','-z',parent,'HEAD']).decode().strip('\0').split('\0'))
+                  windows_only=ancestor and bool(changes) and changes<=local_allowed
+              except (OSError,ValueError,subprocess.CalledProcessError):
+                  windows_only=False
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('same_candidate='+str(same).lower()+'\n')
+              f.write('windows_only='+str(windows_only).lower()+'\n')
+          print('No additional Mac queue for the Windows-only verifier patch:',windows_only)
           print('Same exact previous production candidate for Windows test-only replay:',same)
           PY
   target:
@@ -110,6 +130,9 @@ jobs:
               assert hashlib.sha256(subprocess.check_output(['git','cat-file','blob','HEAD:'+p])).hexdigest()==digest
           print('Approved exact previous MSI candidate',m['target'],m['sha256'])
           PY
+      - name: Test Programs and Features row construction in actual PowerShell
+        shell: powershell
+        run: ./desktop/electron/installer/windows-programs.ps1 -SelfTest
       - name: Registered Windows system installer complete lifecycle replay
         shell: bash
         run: python desktop/electron/installer/native_test.py candidate
@@ -122,7 +145,7 @@ jobs:
           retention-days: 3
   mac-arm-recheck:
     needs: preflight
-    if: needs.preflight.outputs.same_candidate == 'true'
+    if: needs.preflight.outputs.same_candidate == 'true' && needs.preflight.outputs.windows_only != 'true'
     permissions:
       contents: read
       actions: read

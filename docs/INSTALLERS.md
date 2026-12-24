@@ -52,3 +52,6 @@ run 51588550405 的 Windows x64/ARM64 安装均已达到三方 11/11 源字节�
 针对这次验收工具改动，短期 CI 仅在 run 51588550405 提交树和当前树差异精确限定为验证工具/文档范围时重用两份同 SHA 的原 MSI。Apple Silicon 的同一份既有 PKG 另在标准 macOS 26（M1）runner 进行原生命周期和两个真 OS 存储门，作为仍排队的 macOS 15 runner 的独立补验；其真实系统版本必须分别报告，不将 macOS 26 当成 macOS 15 或最低支持 13.5。其他任何源码变化、历史不可查或期限到期则回到四架构正常构建和原生验收；若已过期/下载失败，不能把之前的测试当作新安装成功。此复查不修改既有产品安装包，也不另写隐藏或重复 ARP 注册键。
 
 微软原生 API 与 UI 参考：[MsiEnumProductsExW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msienumproductsexw)、[MsiGetProductInfoExW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msigetproductinfoexw)、[ARP](https://learn.microsoft.com/en-us/windows/win32/msi/configuring-add-remove-programs-with-windows-installer)、[Control Panel canonical names](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names)。
+
+第三轮 Windows x64 精确安装复验已经实际通过 MSI 注册、窗口、修复、拒降级、GUID 卸载与重装；仅 Programs and Features 测试 PowerShell 脚本误用了不分大小写自动变量 `$Matches`，其随后被正则 `-match` 写成 Hashtable，导致数组追加失败（run 51590279089）。修正为独立数组和无副作用的 Regex.IsMatch，增加使用同一真实 PowerShell 解析函数的 5 组合成正反例；Windows ARM64 同一轮另一次冷起 Shell 命名空间超出 30 秒，诊断器改为只列名称、仅读取精确目标的详细字段，使用固定阶段记号和 90 秒明确上界；超时仍保留未验证失败而不是空列表。以上不改安装器或产品文件，也不把测试错误及 Shell 迟滞当成 Windows 系统或安装器注册失败。
+Windows 视觉证据只捕获经进程与 HWND 所有权确认的应用窗口 `PrintWindow(PW_RENDERFULLCONTENT)`，排除桌面/OOBE/任务栏，验证画面非空；捕获仍失败是视觉证据未通过，不允许更改或选择系统隐私权限来消除遮挡。自动非空判定也不能替代真正的截图肉眼验收。
