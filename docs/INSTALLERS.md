@@ -23,7 +23,8 @@ v1.2.0 使用系统安装包，**不是解压即用 ZIP**。这是独立的第�
 - 源在 `desktop/electron/installer.py`。不接受现成未知 ZIP：先按 build.py 固定 SHA256 核验 Electron 45.8.2 官方运行时，再复制明确的源白名单、写入图标、固定 bundle ID `cn.xiaosiai.agentphone.personal`，校验 PE/Mach-O 架构。在安装负载中保留 MIT、Electron 和 Chromium notices。
 - Mac 交叉构建使用 Electron 项目维护的 [@electron/osx-sign](https://github.com/electron/osx-sign) 2.7.3（build-only，npm 清单/散列锁定），生成真正的 flat XAR、gzip CPIO、二进制 Bom、PackageInfo、Distribution；**不是苹果原生 pkgbuild/productbuild 实测**。Linux 上的 app 仅经 rcodesign 0.29.0 作 ad hoc 封装，无证书、密钥、签名秘密或公证操作。payload 限单个 app；没有安装脚本/外部下载/后台服务。固定目标，不按 bundle ID 搜索并挪动旧便携副本；不覆盖父目录权限。
 - Windows 使用 [GNOME msitools](https://gitlab.gnome.org/GNOME/msitools) 的 wixl/msibuild，生成真正 OLE Windows Installer 数据库+内嵌 CAB。ARM64 模板为 `Arm64;1033`，x64 为 `x64;1033`；两者 MSI 5.00、原生 PE、64 位组件、每用户 HKCU 组件 key path；不用提权或运行 custom action。只有自有文件/空目录可卸载。稳定 UpgradeCode，版本和架构独立的 ProductCode，先初始化事务再移除旧版本。事务设计不等于实测断电自动恢复。安装器不启动、强杀应用或操作通信记录。
-- 构建依赖：Python 3.10+、Pillow、Inkscape、Node 22.12+、macOS 原生 codesign 或 Linux x86_64 的 rcodesign、Windows 打包的 wixl/msitools。Linux 参考：
+- 每次构建直接校验并使用仓库已有的 `public/brand-mark.svg` 固定 SHA-256，以轻量 librsvg 的 `rsvg-convert` 在临时目录渲染 1024×1024 RGBA。验证透明角、图形范围、填充面积、蓝色渐变、交叉笔画及端点颜色，ICNS/Windows 图标仍由原有编码器生成；不提交图像缓存或二进制品牌衍生物。不同 SVG 渲染器抗锯齿或透明像素的 RGB 表示可有差异。更换 Logo 时需独立复审源散列、视觉门禁和图标容量兼容性。
+- 构建依赖：Python 3.10+、Pillow、librsvg2-bin（rsvg-convert）、Node 22.12+、macOS 原生 codesign 或 Linux x86_64 的 rcodesign、Windows 打包的 wixl/msitools。Linux 参考：
   ```sh
   npm ci --prefix desktop/electron/installer --ignore-scripts --no-audit --no-fund
   python3 desktop/electron/installer.py --target darwin-arm64 --output dist --rcodesign /path/to/rcodesign
@@ -33,9 +34,13 @@ v1.2.0 使用系统安装包，**不是解压即用 ZIP**。这是独立的第�
 
 ### 验收与发行门禁
 
-- [官方 GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) CI 仅有 `contents: read`；不部署、不签名、不接触真实号码或 API Key。Linux 交叉构建本身不证明 macOS/Windows 可安装。每个 native job 必须拿到同次 CI 的**同一组字节**，核对 SHA256 后执行。每次重建时间和 MSI PackageCode 等可能不同，禁止把不同 SHA 的本地包当做原生已测件。
+- [官方 GitHub-hosted runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) CI 仅有 `contents: read`；不部署、不签名、不接触真实号码或 API Key。Linux 交叉构建本身不证明 macOS/Windows 可安装。每个架构拥有独立的 build→native 依赖，不在四架构全部完成之前卡住已成功的架构。每个 native job 必须拿到同次 CI 的**同一组字节**，核对 SHA256 后执行。每次重建时间和 MSI PackageCode 等可能不同，禁止把不同 SHA 的本地包当做原生已测件。
 - Mac：原生 `pkgutil --expand-full`，合成旧包→升级→覆盖重装→移走本 app→重装；验证系统 receipt、Info.plist/version、Mach-O、安装负载源散列、codesign、用户目录留存、/Applications 权限/ACL 未改、窗口证据。Windows：受控的旧 MSI→升级，EXE 架构、ARP 注册、开始菜单、已安装窗口、修复缺失文件、拒降级、卸载与重装，检查模拟用户数据和旁置文件不被删除。测试旧包叫 `ci-only/previous.msi`，是不能运行的极小假数据夹具，**不是旧版产品，不得发布给用户**。windows-2025 是 Windows Server x64，不能代替真实 Windows 11 x64 普通用户互动。
-- 另一个独立门禁：相同 SHA 固定版本的官方未改 Electron 启动三个独立进程，调用本项目的真实 vault 与系统 safeStorage 写入随机不可用字符串，次进程读取后忘记，第三进程验证删除；磁盘检查不能包含明文。这个实验不向运营商请求，不等于用户的真实 API Key/实际收费通信已端到端验证。
+- 另一个独立门禁：相同 SHA 固定版本的官方未改 Electron 启动三个独立进程，调用本项目的真实 vault 与系统 safeStorage 写入随机不可用字符串，次进程读取后忘记，第三进程验证删除；磁盘检查不能包含明文。这个实验不向运营商请求，不等于用户的真实 API Key/实际收费通信已端到端验证。另有独立的 renderer+vault 测试：两个夹具共用一次下载并再次校验的官方原始 Electron ZIP；精确 Git blob 渲染真实 UI，使用测试用 BrowserWindow 驱动首次保存、第二独立进程自动重连/忘记、第三次冷启动不再恢复。运营商响应仅限进程内合成 GET，不是安装包本身的真实账户端到端实验。
 - 发布前由维护者逐一审核四个 native job、安装过程与实际窗口、普通用户安全提示、未签名/公证状态，并仅提升**同一已验证安装工件**。Hash 与自动化不替代实际签名、公证、真实权限环境或人工判断。正式可信公开签名分发需要由所有者配置已授权的 Apple Developer ID Application/Installer、Apple 公证和 Windows 可信代码签名，再次运行同等验收；不要重命名 ZIP、伪造颁发者、绕过保护或将 CI 过期 artifact 当正式发行。
 
 参考：[Apple 软件分发](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)、[MSI 64 位包](https://learn.microsoft.com/en-us/windows/win32/msi/64-bit-windows-installer-packages)、[Major upgrades](https://learn.microsoft.com/en-us/windows/win32/msi/major-upgrades)、[ICE38](https://learn.microsoft.com/en-us/windows/win32/msi/ice38)、[ICE64](https://learn.microsoft.com/en-us/windows/win32/msi/ice64)。
+
+### 首轮原生 CI 虚警/基础设施修正（run 51582558617）
+
+首轮各平台的真实运行继续独立记录：Windows 检验此前把 checkout 自动 CRLF 与安装文件散列失败混为一条消息；新版分别检验 Git 原始 blob/实际安装 bytes，并附三组 SHA、大小及行尾诊断，不对包内文件归一化。两个 OS store 夹具不得顶层 await app.whenReady()，因为 Electron 需要主 ESM 模块完成才发出 ready；现只注册回调并经过白名单阶段追踪。Ubuntu 曾耗时在 Inkscape/镜像下载，并非 Windows ARM 安装执行失败；新版只为每个目标装必要且缺失的签名仓库依赖，不改变系统镜像或绕过签名。以上是验收工具修正，不代表四平台全部已通过；仍以每次原生工作流的真实结果和同字节包为准。

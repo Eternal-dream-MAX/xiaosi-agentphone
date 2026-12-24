@@ -3,97 +3,19 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened]
-    paths: ['desktop/electron/**', 'public/**', 'server.mjs', 'local-start.mjs', 'package.json', '.github/workflows/installer-validation.yml']
+    paths: ['desktop/electron/**', 'public/**', 'server.mjs', 'local-start.mjs', 'package.json', '.github/workflows/installer-validation.yml', '.github/workflows/installer-one-target.yml', '.gitattributes']
 permissions:
   contents: read
 concurrency:
-  group: native-validation-${{ github.workflow }}-${{ github.ref }}
+  group: native-validation-v2-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  build:
+  target:
     if: github.repository == 'Eternal-dream-MAX/xiaosi-agentphone' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/native-install-secure-reconnect'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         target: [darwin-arm64, darwin-x64, win32-arm64, win32-x64]
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: 24
-      - name: Install build-only tools from the runner's authenticated Ubuntu repositories
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends inkscape python3-pil wixl msitools
-          dpkg-query -W inkscape python3-pil wixl msitools
-          node --version
-      - name: Lock build tooling for macOS packages
-        if: startsWith(matrix.target, 'darwin')
-        working-directory: desktop/electron/installer
-        run: |
-          set -eu
-          npm ci --ignore-scripts --no-audit --no-fund
-          file=apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
-          curl --fail --silent --show-error --location --retry 3 --proto '=https' -o "$RUNNER_TEMP/$file" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/$file"
-          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/$file" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/apple-codesign"
-          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/apple-codesign"
-          find "$RUNNER_TEMP/apple-codesign" -name rcodesign -type f -exec cp {} "$RUNNER_TEMP/rcodesign" \;
-          "$RUNNER_TEMP/rcodesign" --version
-      - name: Build the package and inspect the result
-        env:
-          TARGET: ${{ matrix.target }}
-        run: |
-          set -eu
-          /usr/bin/python3 desktop/electron/installer.py --target "$TARGET" --output candidate --rcodesign "$RUNNER_TEMP/rcodesign"
-          if [[ "$TARGET" == win32-* ]]; then
-            /usr/bin/python3 desktop/electron/installer/ci-fixture.py "$TARGET" candidate/ci-only/previous.msi
-          fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: candidate-${{ matrix.target }}
-          path: candidate/
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
-  native:
-    runs-on: ${{ matrix.os }}
-    needs: build
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-15, target: darwin-arm64 }
-          - { os: macos-15-intel, target: darwin-x64 }
-          - { os: windows-2025, target: win32-x64 }
-          - { os: windows-11-arm, target: win32-arm64 }
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: candidate-${{ matrix.target }}
-          path: candidate/
-      - name: Install, upgrade, verify, open, remove and reinstall the immutable candidate
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" = Windows ]]; then p=python; else p=python3; fi
-          "$p" desktop/electron/installer/native_test.py candidate
-      - name: Real OS credential storage across three isolated Electron processes
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          if [[ "$RUNNER_OS" = Windows ]]; then p=python; else p=python3; fi
-          "$p" desktop/electron/installer/native_vault.py candidate
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: ${{ !cancelled() }}
-        with:
-          name: native-evidence-${{ matrix.target }}
-          path: ${{ runner.temp }}/agentphone-native-evidence/installed-window.png
-          if-no-files-found: warn
-          retention-days: 3
+    uses: ./.github/workflows/installer-one-target.yml
+    with:
+      target: ${{ matrix.target }}

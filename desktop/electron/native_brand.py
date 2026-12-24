@@ -7,6 +7,7 @@ https://learn.microsoft.com/en-us/windows/win32/debug/pe-format
 https://learn.microsoft.com/en-us/windows/win32/menurc/resource-file-formats
 """
 from io import BytesIO
+import hashlib
 import mmap
 from pathlib import Path
 import shutil
@@ -16,8 +17,63 @@ import tempfile
 from PIL import Image
 
 
+SVG_SHA256 = "5018f28a6d88c5ef9645f07d9b2004244752fe0dd20aaaaa597e26fe0b305b61"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
 def rasterize(svg):
-    """Builder-time Inkscape rendering; the shipped app needs no renderer tool."""
+    """Use the official librsvg renderer on the reviewed, existing SVG itself."""
+    data = Path(svg).read_bytes()
+    if sha(data) != SVG_SHA256:
+        raise ValueError("Brand SVG changed. Review source and update the pinned digest and visual gates.")
+    exe = shutil.which("rsvg-convert")
+    if not exe:
+        raise RuntimeError("Install librsvg2-bin (rsvg-convert) on the builder")
+    with tempfile.TemporaryDirectory() as t:
+        # Verify the exact bytes that are actually passed to the renderer.
+        source, output = Path(t)/"brand.svg", Path(t)/"brand.png"
+        source.write_bytes(data)
+        subprocess.run([exe,"--width=1024","--height=1024","--format=png",
+                        "--output="+str(output),str(source)],check=True,timeout=30)
+        with Image.open(output) as rendered:
+            logo = rendered.convert("RGBA")
+    return validate_logo(logo)
+
+
+def validate_logo(logo):
+    """Measure geometry and brand colors; tolerate normal raster edge variation."""
+    if logo.size != (1024,1024) or logo.mode != "RGBA":
+        raise ValueError("Expected 1024×1024 RGBA product icon")
+    alpha=logo.getchannel("A")
+    if any(abs(x-y)>2 for x,y in zip(alpha.getbbox() or (0,0,0,0),(40,40,984,984))):
+        raise ValueError("Brand geometry/extent changed")
+    if any(alpha.getpixel(point)!=0 for point in ((0,0),(1023,0),(0,1023),(1023,1023),(40,40))):
+        raise ValueError("Rounded tile corners are not transparent")
+    if alpha.getextrema()!=(0,255):
+        raise ValueError("Expected transparent and opaque pixels")
+    # Pixel centers in the two diagonals, endpoint dot, and blue gradient,
+    # away from antialias edges: renderer independent visual invariants.
+    anchors={
+        (38,38):(183,229,255),(89,89):(183,229,255),(38,89):(255,255,255),
+        (55,72):(255,255,255),(89,38):(255,255,255),
+        (20,20):(52,124,248),(96,96):(30,85,214),
+        (64,12):(47,115,240),(64,115):(32,88,217)
+    }
+    for (x,y),want in anchors.items():
+        *rgb,a=logo.getpixel((x*8,y*8))
+        if a!=255 or any(abs(c-d)>8 for c,d in zip(rgb,want)):
+            raise ValueError(f"Brand color/shape anchor changed at {(x,y)}")
+    opaque=alpha.histogram()[255]/(1024*1024)
+    if not .76<opaque<.85:
+        raise ValueError("Unexpected filled tile area")
+    return logo
+
+
+def render_source(svg):
+    """Maintainer-only reference generation. Requires Inkscape; not used by CI."""
     exe = shutil.which("inkscape")
     if not exe:
         raise RuntimeError("Install Inkscape on the build computer to render public/brand-mark.svg")
@@ -29,9 +85,7 @@ def rasterize(svg):
         )
         with Image.open(png) as rendered:
             logo = rendered.convert("RGBA")
-    if logo.size != (1024,1024) or not logo.getpixel((0,0))[3] == 0:
-        raise ValueError("Expected transparent 1024×1024 product icon")
-    return logo
+    return validate_logo(logo)
 
 
 def png(logo, size):

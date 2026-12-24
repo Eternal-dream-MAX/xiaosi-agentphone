@@ -1,6 +1,6 @@
 """Assemble offline native-window ZIPs with a Node/Chromium runtime.
 
-Requires Python 3.9+, Pillow and Inkscape; Linux macOS builds also use rcodesign 0.29.0.
+Requires Python 3.9+, Pillow and librsvg2-bin for the pinned SVG; Linux macOS builds also use rcodesign 0.29.0.
 On macOS use the native codesign tool. The Mac app is ad hoc, not notarized;
 the Windows bundle is not Authenticode-signed. From repository root:
   python desktop/electron/build.py --target darwin-arm64 --output dist

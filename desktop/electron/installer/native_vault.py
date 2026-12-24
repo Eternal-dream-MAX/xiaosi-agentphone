@@ -2,22 +2,14 @@
 Separate from immutable installed-app launch (no debug mode in production).
 """
 from pathlib import Path
-import hashlib,json,os,platform,secrets,subprocess,sys,tempfile,urllib.request,zipfile
-if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted':raise SystemExit('Hosted CI only')
+import json,os,secrets,subprocess,sys,tempfile,zipfile
+from native_runtime import verify
+from stage_runner import run_checked
 here=Path(__file__).resolve().parent
-rec=json.loads(next(Path(sys.argv[1]).glob('*.json')).read_bytes())
-target=rec['target'];assert sys.platform in ('darwin','win32') and target.startswith(sys.platform)
-assert (platform.machine().lower() in ('arm64','aarch64'))==target.endswith('arm64')
-# Manifest digest and source must agree with the immutable package under test.
-version='45.8.2'
-asset=f'electron-v{version}-{target}.zip'
+rec=json.loads(Path(sys.argv[1]).read_bytes());archive=Path(sys.argv[2]).resolve()
+target=verify(rec,archive)
 with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as d:
-    root=Path(d); archive=root/'runtime.zip';runtime=root/'runtime';runtime.mkdir()
-    url='https://github.com/electron/electron/releases/download/v'+version+'/'+asset
-    with urllib.request.urlopen(url,timeout=120) as resp,archive.open('wb') as f:
-        h=hashlib.sha256()
-        for block in iter(lambda:resp.read(1024*1024),b''):f.write(block);h.update(block)
-    if h.hexdigest()!=rec['upstreamRuntimeSHA256']:raise ValueError('untrusted runtime')
+    root=Path(d);runtime=root/'runtime';runtime.mkdir()
     if sys.platform=='darwin':
         subprocess.run(['ditto','-x','-k',archive,runtime],check=True)
         exe=runtime/'Electron.app/Contents/MacOS/Electron'
@@ -25,10 +17,14 @@ with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as d:
         with zipfile.ZipFile(archive) as z:z.extractall(runtime)
         exe=runtime/'electron.exe'
     profile=root/'vault';profile.mkdir()
-    env=os.environ.copy();env.update(XIAOSI_FIXTURE_DIR=str(profile),XIAOSI_FIXTURE_SYNTHETIC='invalid-fixture-'+secrets.token_hex(32))
+    env=os.environ.copy()
+    for k in tuple(env):
+        if k.startswith('XIAOSI_FIXTURE_') or k in ('NODE_OPTIONS','ELECTRON_RUN_AS_NODE','ELECTRON_ENABLE_LOGGING','ELECTRON_LOG_FILE'):env.pop(k,None)
+    env.update(XIAOSI_FIXTURE_DIR=str(profile),XIAOSI_FIXTURE_SYNTHETIC='invalid-fixture-'+secrets.token_hex(32))
     for phase in ('write','read-forget','absent'):
         env['XIAOSI_FIXTURE_PHASE']=phase
-        subprocess.run([str(exe),str(here/'secure-fixture')],env=env,check=True,timeout=90)
-        assert (profile/('phase-'+phase+'.ok')).read_text()=='ok'
+        print('Direct native safeStorage phase begin:',phase,flush=True)
+        run_checked(exe,here/'secure-fixture',env,phase)
+        if (profile/('phase-'+phase+'.ok')).read_text()!='ok':raise RuntimeError('Missing phase receipt')
     if (profile/'credentials/agentphone-v1.bin').exists():raise RuntimeError('Forget did not erase the fixture')
 print('OS safeStorage passed: write / new process restore & forget / new process verify absent',target)

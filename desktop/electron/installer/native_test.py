@@ -1,6 +1,7 @@
 """Destructive lifecycle tests; hard restrict to disposable GitHub-hosted runners."""
 import base64, hashlib, json, os, platform, plistlib, signal, struct, subprocess, sys, time, urllib.request
 from pathlib import Path
+from source_hashes import verify_sources
 if not __debug__:raise RuntimeError('Optimized mode not allowed')
 if os.environ.get('GITHUB_ACTIONS')!='true' or os.environ.get('RUNNER_ENVIRONMENT')!='github-hosted':
     raise SystemExit('Use only on an empty GitHub-hosted Actions VM.')
@@ -16,9 +17,6 @@ def sha(path):
     with path.open('rb') as f:
         for block in iter(lambda:f.read(1024*1024),b''):h.update(block)
     return h.hexdigest()
-def verify_sources(dest,manifest):
-    for rel,digest in manifest['appSourceSHA256'].items():
-        if sha(dest/rel)!=digest or sha(Path(rel))!=digest:raise ValueError('Source mismatch: '+rel)
 def app_http(port):
     if not 0<int(port)<65536:raise RuntimeError('Invalid app listener')
     # Read only static assets of the matching installed PID on a clean hosted VM.

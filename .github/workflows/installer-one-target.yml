@@ -1,0 +1,127 @@
+name: Install and validate one architecture
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    if: contains(fromJSON('["darwin-arm64","darwin-x64","win32-arm64","win32-x64"]'), inputs.target) && github.event_name == 'pull_request' && github.repository == 'Eternal-dream-MAX/xiaosi-agentphone' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/native-install-secure-reconnect' && github.base_ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: startsWith(inputs.target, 'darwin')
+        with:
+          node-version: 24
+      - name: Verify minimal build prerequisites against runner repositories
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          packages=(python3-pil librsvg2-bin)
+          if [[ "$TARGET" == win32-* ]]; then packages+=(wixl msitools); fi
+          missing=()
+          for p in "${packages[@]}"; do
+            if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then missing+=("$p"); fi
+          done
+          if (("${#missing[@]}" > 0)); then
+            # Keep the authenticated runner sources and package signatures, retry
+            # bounded transient network failures only. No mirror override.
+            apt_args=(-o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
+            sudo apt-get "${apt_args[@]}" update -q
+            sudo apt-get "${apt_args[@]}" install -y --no-install-recommends "${missing[@]}"
+          fi
+          dpkg-query -W "${packages[@]}"
+          /usr/bin/python3 -c 'import PIL; print("Pillow",PIL.__version__)'
+          rsvg-convert --version
+      - name: Lock build tooling for macOS packages
+        if: startsWith(inputs.target, 'darwin')
+        working-directory: desktop/electron/installer
+        run: |
+          set -eu
+          npm ci --ignore-scripts --no-audit --no-fund
+          file=apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 25 --max-time 120 --proto '=https' -o "$RUNNER_TEMP/$file" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/$file"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/$file" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/apple-codesign"
+          tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP/apple-codesign"
+          find "$RUNNER_TEMP/apple-codesign" -name rcodesign -type f -exec cp {} "$RUNNER_TEMP/rcodesign" \;
+          "$RUNNER_TEMP/rcodesign" --version
+      - name: Fast tooling regressions
+        run: /usr/bin/python3 desktop/electron/installer/test_ci_regressions.py
+      - name: Build from pinned upstream runtime and reviewed SVG brand source
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -eu
+          /usr/bin/python3 desktop/electron/installer.py --target "$TARGET" --output candidate --rcodesign "$RUNNER_TEMP/rcodesign"
+          if [[ "$TARGET" == win32-* ]]; then
+            /usr/bin/python3 desktop/electron/installer/ci-fixture.py "$TARGET" candidate/ci-only/previous.msi
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ inputs.target }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+  native:
+    runs-on: ${{ fromJSON('{"darwin-arm64":"macos-15","darwin-x64":"macos-15-intel","win32-arm64":"windows-11-arm","win32-x64":"windows-2025"}')[inputs.target] }}
+    needs: build
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        id: candidate
+        with:
+          name: candidate-${{ inputs.target }}
+          path: candidate/
+      - name: Install, upgrade, repair, open, remove and reinstall the immutable candidate
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" = Windows ]]; then p=python; else p=python3; fi
+          "$p" desktop/electron/installer/native_test.py candidate
+      - name: Fetch and verify one official runtime ZIP for both native fixture gates
+        id: runtime
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -eu
+          if [[ "$RUNNER_OS" = Windows ]]; then p=python; else p=python3; fi
+          manifest=(candidate/*.json)
+          [[ ${#manifest[@]} = 1 && -f "${manifest[0]}" ]]
+          "$p" desktop/electron/installer/native_runtime.py "${manifest[0]}" "$RUNNER_TEMP/pinned-native-electron.zip"
+      - name: Real OS credential storage across three isolated Electron processes
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -eu
+          if [[ "$RUNNER_OS" = Windows ]]; then p=python; else p=python3; fi
+          manifest=(candidate/*.json)
+          "$p" desktop/electron/installer/native_vault.py "${manifest[0]}" "$RUNNER_TEMP/pinned-native-electron.zip"
+      - name: Frozen original renderer + local synthetic provider + real OS vault (three processes, separate from install)
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -eu
+          if [[ "$RUNNER_OS" = Windows ]]; then p=python; else p=python3; fi
+          manifest=(candidate/*.json)
+          "$p" desktop/electron/installer/materialize_source.py "${manifest[0]}" "$RUNNER_TEMP/frozen-app-source"
+          "$p" desktop/electron/installer/integrated-fixture/run.py --source "$RUNNER_TEMP/frozen-app-source" --manifest "${manifest[0]}" --runtime-zip "$RUNNER_TEMP/pinned-native-electron.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
+        with:
+          name: native-evidence-${{ inputs.target }}
+          path: ${{ runner.temp }}/agentphone-native-evidence/installed-window.png
+          if-no-files-found: warn
+          retention-days: 3
