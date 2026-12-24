@@ -32,10 +32,14 @@ const settingsUI = (() => {
   function invalidSession(res,data){
     return state.desktop&&(res.status===403||["SESSION_REQUIRED","SESSION_CHANGED"].includes(data?.code));
   }
-  function failClosed(duringCommit=false){
-    dropSnapshot();state.sessionMode="setup";state.pane=true;
-    state.restoreError="本机授权或账号范围已改变，旧记录已隐藏。请重新打开桌面应用并核对连接。"+
-      (duringCommit?"若刚才已确认设置操作，请先到官网核对结果，不要重复提交。":"");
+  function failClosed(status,duringCommit=false){
+    // Losing the local capability must never reveal a previous snapshot. A changed
+    // workspace may restore via read-only verification, never by replaying the write.
+    const recover=status!==403&&!!state.vault?.saved;
+    if(duringCommit)uncertain={kind:"unknown"};
+    maskForRecovery("本机授权或账号范围已改变，旧记录已隐藏。请核对连接。"+
+      (duringCommit?"若刚才已确认设置操作，请先到官网核对结果，不要重复提交。":""),recover);
+    if(recover&&!state.actionBusy&&!state.recovering)void reconcile("return");
   }
   async function load(){
     if(state.view!=="settings"||state.pane||state.closed||state.mutating||state.actionBusy||state.booting||!eligible())return;
@@ -47,7 +51,7 @@ const settingsUI = (() => {
       const res=await fetch("/api/settings",{method:"GET",headers:authHeaders(),cache:"no-store",signal:ctrl.signal});
       const out=await res.json();
       if(seq!==readNo||rev!==sessionRevision||state.view!=="settings")return;
-      if(!res.ok){if(invalidSession(res,out)){failClosed();return;}throw Error();}
+      if(!res.ok){if(invalidSession(res,out)){failClosed(res.status);return;}throw Error();}
       if(!validSnapshot(out))throw Error();
       current=out;
       if(state.data?.mode && (out.mode!==state.data.mode || !sameWorkspace(out,state.data))){
@@ -63,7 +67,7 @@ const settingsUI = (() => {
     try{
       const res=await fetch("/api/settings/"+path,{method:"POST",headers:{...authHeaders(),"Content-Type":"application/json"},cache:"no-store",referrerPolicy:"same-origin",signal:ctrl.signal,body:JSON.stringify(payload)});
       const data=await res.json();
-      if(!res.ok){if(rev===sessionRevision&&invalidSession(res,data)){failClosed(path==="commit");throw Error("连接已失效。");}const e=Error(typeof data.error==="string"?data.error:"操作未获确认。");e.code=typeof data.code==="string"?data.code:(path==="prepare"||[400,401,403,404,415,422,429].includes(res.status)?"REJECTED":null);throw e;}
+      if(!res.ok){if(rev===sessionRevision&&invalidSession(res,data)){failClosed(res.status,path==="commit");throw Error("连接已失效。");}const e=Error(typeof data.error==="string"?data.error:"操作未获确认。");e.code=typeof data.code==="string"?data.code:(path==="prepare"||[400,401,403,404,415,422,429].includes(res.status)?"REJECTED":null);throw e;}
       return data;
     }finally{clearTimeout(tm);}
   }

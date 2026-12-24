@@ -431,3 +431,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,su
   .settings-actions a{grid-column:1/-1;display:inline-flex;align-items:center;min-height:44px}
   .settings-edit label{flex-basis:100%}
 }
+
+.remember-option{display:flex;align-items:center;gap:9px;min-height:44px;margin:6px 0 0;font-size:14px;font-weight:600;cursor:pointer;line-height:1.45}
+#remember-key{width:18px;height:18px;flex:0 0 auto;accent-color:#1559b5}
+.remember-help{margin:0 0 12px;line-height:1.5;font-size:13px;color:var(--muted)}
+.recovery-actions{margin:10px 0 0 41px;display:flex;flex-wrap:wrap;gap:8px}
+.recovery-actions:has(> [hidden]:first-child + [hidden]){display:none}
+.recovery-actions button{min-height:44px;white-space:normal}
+@media(max-width:420px){.recovery-actions{margin-left:0}}

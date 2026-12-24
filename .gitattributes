@@ -1,0 +1,12 @@
+# Packaging compares SHA-256 of the exact Git blobs and installed asset bytes.
+# Windows checkout must not mutate source or native fixtures.
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.js text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.svg text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.swift text eol=lf
+*.yml text eol=lf
