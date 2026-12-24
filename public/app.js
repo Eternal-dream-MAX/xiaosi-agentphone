@@ -537,6 +537,16 @@ async function commitCommunication(){
     if(rev===sessionRevision)render();
   }
 }
+// Read-only readiness guidance uses only the selected scope and number snapshot.
+// Campaign approval and sender attachment are separate; neither is inferred here.
+function smsReadinessReason(num,scopeId){
+  if(num.type!=="sms")return "此发件号码不是标准 SMS 号码，请选择已支持普通短信的号码。";
+  if(num.outboundSms==="enabled")return "";
+  const scope="当前范围："+settingsUI.scopeName(scopeId)+"。";
+  if(num.outboundSms==="activating")return scope+"这个发件号码正在激活（activating）。请稍后刷新，不要重新登记或用发送短信来测试。";
+  if(num.outboundSms==="registration_required")return scope+"这个发件号码报告 registration_required。请先到官网核对同一账号范围内的既有短信登记，再核对上方发件号码是否已激活。登记获批不等于号码已激活；不要为查询状态重复付费登记。";
+  return scope+"尚未取得这个发件号码可外发短信的确认。请刷新并到官网核对号码及登记状态，不要据此发起付费登记。";
+}
 function renderCompose(d,key){
   const isSms=key==="messages", c=state.composer;
   const p=panel(isSms?"编辑短信":"语音 Agent 外呼",pill(d.mode==="demo"?"演示 · 不收费":"手动确认",d.mode==="demo"?"warn":"good"));
@@ -544,7 +554,7 @@ function renderCompose(d,key){
   const num=d.numbers.find(n=>n.id===d.selectedNumberId);
   const reason=!canCommunicate(d)?"当前连接未确认或仅支持读取；真实通信请使用桌面版。":
     !num||num.status!=="active"?"当前号码状态不支持通信。":
-    isSms?(num.type!=="sms"||num.outboundSms!=="enabled"?"该号码尚未确认 SMS 发送能力。请完成运营商登记与激活，或选择已启用的标准号码。":""):
+    isSms?smsReadinessReason(num,d.scopeId):
     num.type!=="sms"||num.voiceRouting==="sip_trunk"||num.agentAttached!==true?"此号码没有已确认的语音 Agent 绑定。请到官方后台检查。":"";
   const label=el("p","compose-sender","发件／主叫号码："+displayNumber(headingName(num?.phoneNumber)));p.append(label);
   const picker=numberSelect(d); if(picker && d.numbers.length>1){picker.setAttribute("aria-label","切换发件／主叫号码");p.append(picker);}

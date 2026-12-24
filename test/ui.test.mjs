@@ -457,3 +457,38 @@ test('outbound renderer checks number and scope on preview, and rejects an ackno
   await a.button('确认发送').fire('click');
   assert.match(a.content.textContent,/结果未确认/);assert.equal(a.fetchCount(),0);
 });
+
+test('SMS readiness is read-only and distinguishes parent registration from child sender activation',async t=>{
+  const requests=[];
+  let childState='activating';
+  const a=await app(t,true,async(url,opts)=>{
+    const path=new URL(url).pathname,scope=opts.headers['X-Sub-Account-Id']||null;
+    requests.push({path,method:opts.method,scope});
+    assert.equal(opts.method,'GET','no provider mutation is needed to inspect readiness');
+    if(path==='/v1/numbers')return Response.json({data:[{id:'fixture_sender',type:'sms',status:'active',
+      phoneNumber:scope?'+12025550192':'+12025550191',outboundSms:scope?childState:'registration_required'}]});
+    if(path==='/v1/me')return Response.json({account_id:'fixture_parent'});
+    if(path==='/v1/sub-accounts')return Response.json({data:[{id:'child_fixture',name:'测试子账号'}],total:1});
+    if(path==='/v1/usage')return Response.json({stats:{callsLast30d:0}});
+    return Response.json({data:[]});
+  });
+  a.ids['api-key'].value='desktop-fixture-key';await a.ids['connect-form'].fire('submit',{preventDefault(){}});
+  await wait(()=>a.ids.mode.dataset.mode==='live'&&a.ids.content.attrs['aria-busy']==='false');
+  await a.go('messages');
+  const note=()=>a.find(n=>n.className==='quality-note').textContent;
+  assert.match(note(),/当前范围：默认账号.*registration_required.*同一账号范围内的既有短信登记.*登记获批不等于号码已激活.*不要为查询状态重复付费登记/);
+  assert.match(a.content.textContent,/555-0191/);
+  assert.equal(a.button('预览短信').disabled,true);
+  await a.go('settings');await wait(()=>a.content.textContent.includes('测试子账号'));
+  await a.label('切换至此账号：测试子账号').fire('click');
+  await a.button('确认设置操作').fire('click');await wait(()=>a.ids.content.attrs['aria-busy']==='false');
+  await a.go('messages');
+  assert.match(note(),/当前范围：子账号：child_fixture.*正在激活.*稍后刷新.*不要重新登记/);
+  assert.match(a.content.textContent,/555-0192/);assert.doesNotMatch(a.content.textContent,/555-0191/);
+  assert.equal(a.button('预览短信').disabled,true);
+  childState=null;await a.refresh();assert.match(note(),/尚未取得.*不要据此发起付费登记/);
+  childState='enabled';await a.refresh();assert.equal(a.button('预览短信').disabled,false);
+  assert.ok(requests.some(q=>q.scope==='child_fixture'&&q.path==='/v1/numbers'));
+  assert.ok(requests.every(q=>q.method==='GET'&&!q.path.startsWith('/v1/register')));
+  assert.equal(a.requests.filter(x=>x.startsWith('/api/outbound/')).length,0);
+});
