@@ -93,46 +93,90 @@ def mac():
     assert parent_before==appdir() and sentinel.read_text()=='keep'
 
 def windows():
+    from windows_inventory import code,inspect,verify_installed,verify_absent,programs_shell,verify_shell
     dest=Path(os.environ['LOCALAPPDATA'])/'Programs/Xiaosi-AgentPhone'
     profile=Path(os.environ['APPDATA'])/name
     shortcut=Path(os.environ['APPDATA'])/'Microsoft/Windows/Start Menu/Programs/Xiaosi-AgentPhone.lnk'
     assert not dest.exists() and not profile.exists() and not shortcut.exists(),'Non-clean runner'
     profile.mkdir(parents=True);sentinel=profile/'ci-sentinel.txt';sentinel.write_text('keep')
-    index=0
+    index=0;errors=[]
+    new_code=code(version,target);old_code=code('0.0.1',target)
+    identities={}
     def msiexec(op,pkg,expected=(0,)):
         nonlocal index;index+=1
         result=subprocess.run(['msiexec.exe',op,str(pkg),'/qn','/norestart','/l*v',str(tmp/('msi-%d.log'%index))])
+        print('Native msiexec receipt',op,'exit',result.returncode,'expected',expected,flush=True)
         if result.returncode not in expected:raise RuntimeError('msiexec '+op+' returned '+str(result.returncode))
+    def gate(label,fn):
+        try:fn()
+        except Exception as e:
+            errors.append(label);print('FAILED Windows gate:',label,type(e).__name__,str(e),flush=True)
+        else:print('PASSED Windows gate:',label,flush=True)
+    def registration(which,wanted):
+        rows,arp,sids=inspect(which,identities.get(which,()))
+        identities[which]=sids
+        if wanted:verify_installed(rows,arp,wanted)
+        else:verify_absent(rows,arp)
+    def no_preexisting():
+        # Fail closed before performing an install on a nonclean disposable host.
+        for which in (old_code,new_code):
+            rows,arp,sids=inspect(which);identities[which]=sids
+            verify_absent(rows,arp)
+    no_preexisting()
     old=art/'ci-only/previous.msi';msiexec('/i',old);assert (dest/'retired-ci-file.txt').is_file()
+    gate('initial older fixture registration',lambda:registration(old_code,'0.0.1'))
     stranger=dest/'unmanaged-ci-note.txt';stranger.write_text('not package owned')
     msiexec('/i',installer);exe=dest/'Xiaosi-AgentPhone.exe'
     assert shortcut.is_file() and not (dest/'retired-ci-file.txt').exists();topology(exe,target)
-    verify_sources(dest/'resources/app',manifest)
+    verify_sources(dest/'resources/app',manifest);print('PASSED Windows gate: upgrade and immutable application payload',flush=True)
+    gate('older product registration removed transactionally',lambda:registration(old_code,None))
+    gate('new exact MSI/ARP registration',lambda:registration(new_code,version))
+    gate('Programs and Features shows one product with uninstall verb',lambda:verify_shell(programs_shell(),version))
     ps='powershell.exe'
-    query="@(Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue|Where-Object DisplayName -eq 'Xiaosi-AgentPhone'|ForEach-Object DisplayVersion) -join ','"
-    assert output([ps,'-NoProfile','-Command',query])==version
-    # Launch from the user's registered shortcut, not directly via a test binary.
-    os.startfile(str(shortcut));filename=str(exe).replace("'","''")
-    q=f"$q=$null; for($i=0;$i -lt 60 -and !$q;$i++) {{ $q=Get-Process|Where-Object {{$_.Path -eq '{filename}' -and $_.MainWindowHandle -ne 0}}|Select-Object -First 1; if(!$q){{Start-Sleep -Milliseconds 500}} }}; if(!$q){{exit 1}}; $q.Id"
-    pid=int(output([ps,'-NoProfile','-Command',q]))
-    try:
-        encoded=base64.b64encode(name.encode()).decode()
-        call([ps,'-NoProfile','-Command',f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'));if((Get-Process -Id {pid}).MainWindowTitle -cne $t){{exit 1}}"])
-        port=output([ps,'-NoProfile','-Command',f"(Get-NetTCPConnection -State Listen -OwningProcess {pid}|Where-Object LocalAddress -eq '127.0.0.1').LocalPort"])
-        app_http(int(port))
-        screenshot=str(tmp/'installed-window.png').replace("'","''")
-        call([ps,'-NoProfile','-Command',"Add-Type -AssemblyName System.Windows.Forms;Add-Type -AssemblyName System.Drawing;$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$im=New-Object Drawing.Bitmap $b.Width,$b.Height;$g=[Drawing.Graphics]::FromImage($im);$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$im.Save('"+screenshot+"',[Drawing.Imaging.ImageFormat]::Png);$g.Dispose();$im.Dispose()"])
-    finally:
-        call([ps,'-NoProfile','-Command',f"$p=Get-Process -Id {pid};$p.CloseMainWindow()|Out-Null;if(!$p.WaitForExit(25000)){{exit 1}}"])
+    def window():
+        # Launch from the user's registered shortcut, not directly via a test binary.
+        os.startfile(str(shortcut));filename=str(exe).replace("'","''")
+        q=f"$q=$null; for($i=0;$i -lt 60 -and !$q;$i++) {{ $q=Get-Process|Where-Object {{$_.Path -eq '{filename}' -and $_.MainWindowHandle -ne 0}}|Select-Object -First 1; if(!$q){{Start-Sleep -Milliseconds 500}} }}; if(!$q){{exit 1}}; $q.Id"
+        pid=int(output([ps,'-NoProfile','-Command',q]))
+        try:
+            encoded=base64.b64encode(name.encode()).decode()
+            call([ps,'-NoProfile','-Command',f"$t=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'));if((Get-Process -Id {pid}).MainWindowTitle -cne $t){{exit 1}}"])
+            port=output([ps,'-NoProfile','-Command',f"(Get-NetTCPConnection -State Listen -OwningProcess {pid}|Where-Object LocalAddress -eq '127.0.0.1').LocalPort"])
+            app_http(int(port))
+            screenshot=str(tmp/'installed-window.png').replace("'","''")
+            call([ps,'-NoProfile','-Command',"Add-Type -AssemblyName System.Windows.Forms;Add-Type -AssemblyName System.Drawing;$b=[Windows.Forms.Screen]::PrimaryScreen.Bounds;$im=New-Object Drawing.Bitmap $b.Width,$b.Height;$g=[Drawing.Graphics]::FromImage($im);$g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size);$im.Save('"+screenshot+"',[Drawing.Imaging.ImageFormat]::Png);$g.Dispose();$im.Dispose()"])
+        finally:
+            call([ps,'-NoProfile','-Command',f"$p=Get-Process -Id {pid};$p.CloseMainWindow()|Out-Null;if(!$p.WaitForExit(25000)){{exit 1}}"])
+    gate('shortcut, exact application window, PID loopback source and screenshot',window)
     # A missing managed file must come back, an unmanaged neighbour must not be removed.
-    (dest/'resources/app/public/styles.css').unlink()
-    msiexec('/fa',installer);verify_sources(dest/'resources/app',manifest)
-    msiexec('/i',old,(1603,1638));verify_sources(dest/'resources/app',manifest)
-    msiexec('/x',installer);assert not exe.exists() and not shortcut.exists() and output([ps,'-NoProfile','-Command',query])==''
-    assert sentinel.read_text()=='keep' and stranger.read_text()=='not package owned'
-    msiexec('/i',installer);verify_sources(dest/'resources/app',manifest)
-    assert sentinel.read_text()=='keep' and stranger.read_text()=='not package owned'
-    msiexec('/x',installer)
+    def repair():
+        (dest/'resources/app/public/styles.css').unlink()
+        msiexec('/fa',installer);verify_sources(dest/'resources/app',manifest)
+    gate('repair actual missing managed asset',repair)
+    def downgrade():
+        msiexec('/i',old,(1603,1638));verify_sources(dest/'resources/app',manifest)
+    gate('reject older product installation; retain current bytes',downgrade)
+    gate('registration preserved after repair/downgrade',lambda:registration(new_code,version))
+    def uninstall():
+        # Exercise Windows Installer's registered ProductCode instead of the
+        # local package path; missing registration must not be masked.
+        msiexec('/x',new_code)
+        assert not exe.exists() and not shortcut.exists()
+        assert sentinel.read_text()=='keep' and stranger.read_text()=='not package owned'
+    gate('uninstall by registered product code and preserve user/neighbor files',uninstall)
+    gate('product registrations gone after uninstall',lambda:registration(new_code,None))
+    gate('Programs and Features entry gone after uninstall',lambda:verify_shell(programs_shell(),None))
+    def reinstall():
+        msiexec('/i',installer);verify_sources(dest/'resources/app',manifest)
+        assert sentinel.read_text()=='keep' and stranger.read_text()=='not package owned'
+        assert shortcut.is_file();topology(exe,target)
+    gate('reinstall and retain unmanaged data',reinstall)
+    gate('registration recreated on reinstall',lambda:registration(new_code,version))
+    gate('Programs and Features entry recreated on reinstall',lambda:verify_shell(programs_shell(),version))
+    gate('final uninstall by product code',uninstall)
+    gate('registration removed after final uninstall',lambda:registration(new_code,None))
+    gate('Programs and Features entry removed after final uninstall',lambda:verify_shell(programs_shell(),None))
+    if errors:raise RuntimeError('Windows lifecycle failed gates: '+', '.join(errors))
 
 if sys.platform=='darwin': mac()
 elif sys.platform=='win32': windows()

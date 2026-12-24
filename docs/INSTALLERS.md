@@ -44,3 +44,11 @@ v1.2.0 使用系统安装包，**不是解压即用 ZIP**。这是独立的第�
 ### 首轮原生 CI 虚警/基础设施修正（run 51582558617）
 
 首轮各平台的真实运行继续独立记录：Windows 检验此前把 checkout 自动 CRLF 与安装文件散列失败混为一条消息；新版分别检验 Git 原始 blob/实际安装 bytes，并附三组 SHA、大小及行尾诊断，不对包内文件归一化。两个 OS store 夹具不得顶层 await app.whenReady()，因为 Electron 需要主 ESM 模块完成才发出 ready；现只注册回调并经过白名单阶段追踪。Ubuntu 曾耗时在 Inkscape/镜像下载，并非 Windows ARM 安装执行失败；新版只为每个目标装必要且缺失的签名仓库依赖，不改变系统镜像或绕过签名。以上是验收工具修正，不代表四平台全部已通过；仍以每次原生工作流的真实结果和同字节包为准。
+
+### 第二轮原生 Windows 安装的精确补验
+
+run 51588550405 的 Windows x64/ARM64 安装均已达到三方 11/11 源字节一致；两个架构的真实 OS DPAPI 和原 UI + 合成只读 provider 的三进程安全存储门禁通过，但旧测试只用单一 HKCU Uninstall 路径按名称聚合、没有打印查询值，导致安装验收停止。当前不能证明安装器确实缺少 ARP、也不能仅凭 MSI 成功推断 UI 可见。新验证使用微软 MsiEnumProductsExW 与 MsiGetProductInfoExW 精确 ProductCode 当前用户/机器上下文、系统 Uninstall 双视图和同一用户 Installer 注册路径，要求实际安装状态、发行版本、每用户非托管、可发现且非隐藏及精确卸载命令。另以 Programs and Features 官方 Shell namespace 获取当前用户的唯一显示条目和卸载 verb，再用注册 GUID（不是下载文件路径）实际 msiexec /x、验证文件/快捷方式/注册消失且旁置与用户数据保留；Shell namespace 证据不等价于用户亲手在 Settings 点了卸载。各独立检查阶段全部收集，任何失败最终仍红。
+
+针对这次验收工具改动，短期 CI 仅在 run 51588550405 提交树和当前树差异精确限定为验证工具/文档范围时重用两份同 SHA 的原 MSI。Apple Silicon 的同一份既有 PKG 另在标准 macOS 26（M1）runner 进行原生命周期和两个真 OS 存储门，作为仍排队的 macOS 15 runner 的独立补验；其真实系统版本必须分别报告，不将 macOS 26 当成 macOS 15 或最低支持 13.5。其他任何源码变化、历史不可查或期限到期则回到四架构正常构建和原生验收；若已过期/下载失败，不能把之前的测试当作新安装成功。此复查不修改既有产品安装包，也不另写隐藏或重复 ARP 注册键。
+
+微软原生 API 与 UI 参考：[MsiEnumProductsExW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msienumproductsexw)、[MsiGetProductInfoExW](https://learn.microsoft.com/en-us/windows/win32/api/msi/nf-msi-msigetproductinfoexw)、[ARP](https://learn.microsoft.com/en-us/windows/win32/msi/configuring-add-remove-programs-with-windows-installer)、[Control Panel canonical names](https://learn.microsoft.com/en-us/windows/win32/shell/controlpanel-canonical-names)。

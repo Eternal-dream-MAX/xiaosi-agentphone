@@ -7,11 +7,52 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-validation-v2-${{ github.workflow }}-${{ github.ref }}
+  # A scoped verifier-only replay must not cancel earlier Mac ARM native queues.
+  group: native-validation-v3-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  target:
+  preflight:
     if: github.repository == 'Eternal-dream-MAX/xiaosi-agentphone' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/native-install-secure-reconnect'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      same_candidate: ${{ steps.scope.outputs.same_candidate }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: scope
+        name: Determine whether only the short-lived Windows acceptance repair changed
+        run: |
+          python3 - <<'PY'
+          import datetime,os,subprocess
+          base='078bb94ca276aa67009d09dc7d9ef8d78211cf35'
+          tree='5036bd23eec7017b710447ef45a2b52e44dfd174'
+          allowed={
+            '.github/workflows/installer-validation.yml',
+            'desktop/electron/installer/native_test.py',
+            'desktop/electron/installer/windows_inventory.py',
+            'desktop/electron/installer/windows-programs.ps1',
+            'desktop/electron/installer/test_ci_regressions.py',
+            'docs/INSTALLERS.md',
+          }
+          same=False
+          # Artifacts retained only three days: stop opting in before expiration.
+          if datetime.datetime.now(datetime.timezone.utc)<datetime.datetime(2026,12,26,12,50,tzinfo=datetime.timezone.utc):
+              try:
+                  actual=subprocess.check_output(['git','rev-parse',base+'^{tree}'],text=True).strip()
+                  ancestor=subprocess.run(['git','merge-base','--is-ancestor',base,'HEAD']).returncode==0
+                  changes=set(subprocess.check_output(['git','diff','--name-only','-z',base,'HEAD']).decode().strip('\0').split('\0'))
+                  same=actual==tree and ancestor and bool(changes) and changes<=allowed
+              except (OSError,ValueError,subprocess.CalledProcessError):
+                  same=False
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write('same_candidate='+str(same).lower()+'\n')
+          print('Same exact previous production candidate for Windows test-only replay:',same)
+          PY
+  target:
+    needs: preflight
+    if: needs.preflight.outputs.same_candidate != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -19,3 +60,134 @@ jobs:
     uses: ./.github/workflows/installer-one-target.yml
     with:
       target: ${{ matrix.target }}
+  windows-recheck:
+    needs: preflight
+    if: needs.preflight.outputs.same_candidate == 'true'
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: win32-x64, sha: bcb3bbe5372679d3b4889d3e142101ae26c4427d2d2e18e1fe5de25ba0f76481, fixture: 7e2129959fc7fcf27b88b3c7ea8e40e36f01069cea2149a345ff0e7567644eee}
+          - {target: win32-arm64, sha: a60cc34fa1b58691cc19c2b7931adc601175c05dfd96b021d0b41f7db668bf28, fixture: c275885a2a9af264ceb149e6ad251fc62ab7667c5e7001a273d8da10a5fc7ef7}
+    runs-on: ${{ fromJSON('{"win32-x64":"windows-2025","win32-arm64":"windows-11-arm"}')[matrix.target] }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        id: immutable
+        with:
+          repository: Eternal-dream-MAX/xiaosi-agentphone
+          run-id: 51588550405
+          github-token: ${{ github.token }}
+          name: candidate-${{ matrix.target }}
+          path: candidate/
+      - name: Verify exact prior MSI bytes and committed application blobs before execution
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ matrix.sha }}
+          EXPECTED_TARGET: ${{ matrix.target }}
+          EXPECTED_FIXTURE: ${{ matrix.fixture }}
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import os,json,hashlib,subprocess
+          props=list(Path('candidate').glob('*.msi.json'));assert len(props)==1
+          m=json.loads(props[0].read_bytes())
+          assert m['target']==os.environ['EXPECTED_TARGET'] and m['version']=='1.2.0' and m['sha256']==os.environ['EXPECTED_SHA']
+          path=Path('candidate')/m['file']
+          assert path.parent==Path('candidate') and path.suffix=='.msi' and path.stat().st_size==m['bytes']
+          with path.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==os.environ['EXPECTED_SHA']
+          fixture=Path('candidate/ci-only/previous.msi')
+          assert fixture.is_file() and fixture.stat().st_size==12288
+          with fixture.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==os.environ['EXPECTED_FIXTURE']
+          assert len(m['appSourceSHA256'])==11
+          for p,digest in m['appSourceSHA256'].items():
+              assert hashlib.sha256(subprocess.check_output(['git','cat-file','blob','HEAD:'+p])).hexdigest()==digest
+          print('Approved exact previous MSI candidate',m['target'],m['sha256'])
+          PY
+      - name: Registered Windows system installer complete lifecycle replay
+        shell: bash
+        run: python desktop/electron/installer/native_test.py candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && steps.immutable.outcome == 'success' }}
+        with:
+          name: native-recheck-evidence-${{ matrix.target }}
+          path: ${{ runner.temp }}/agentphone-native-evidence/installed-window.png
+          if-no-files-found: warn
+          retention-days: 3
+  mac-arm-recheck:
+    needs: preflight
+    if: needs.preflight.outputs.same_candidate == 'true'
+    permissions:
+      contents: read
+      actions: read
+    # Standard public Apple Silicon runner, independent of queued macos-15.
+    runs-on: ${{ fromJSON('{"arm64":"macos-26"}')['arm64'] }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        id: immutable
+        with:
+          repository: Eternal-dream-MAX/xiaosi-agentphone
+          run-id: 51588550405
+          github-token: ${{ github.token }}
+          name: candidate-darwin-arm64
+          path: candidate/
+      - name: Verify same original Apple Silicon package and committed application bytes
+        id: exact
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import json,hashlib,subprocess
+          props=list(Path('candidate').glob('*.pkg.json'));assert len(props)==1
+          m=json.loads(props[0].read_bytes())
+          expected='d027b7a83a8dfe68abf6ece0e883851bd8c6046b667880797a0402a62849d162'
+          assert m['target']=='darwin-arm64' and m['version']=='1.2.0' and m['sha256']==expected
+          path=Path('candidate')/m['file']
+          assert path.parent==Path('candidate') and path.suffix=='.pkg' and path.stat().st_size==m['bytes']
+          with path.open('rb') as f: assert hashlib.file_digest(f,'sha256').hexdigest()==expected
+          assert len(m['appSourceSHA256'])==11
+          for p,digest in m['appSourceSHA256'].items():
+              assert hashlib.sha256(subprocess.check_output(['git','cat-file','blob','HEAD:'+p])).hexdigest()==digest
+          print('Approved exact previous PKG candidate',m['target'],m['sha256'])
+          PY
+      - name: Native install and lifecycle on standard macOS 26 Apple Silicon
+        run: |
+          sw_vers
+          python3 desktop/electron/installer/native_test.py candidate
+      - name: Fetch and verify official runtime ZIP for independent vault tests
+        id: runtime
+        if: ${{ !cancelled() && steps.exact.outcome == 'success' }}
+        run: |
+          set -eu
+          manifest=(candidate/*.json)
+          [[ ${#manifest[@]} = 1 && -f "${manifest[0]}" ]]
+          python3 desktop/electron/installer/native_runtime.py "${manifest[0]}" "$RUNNER_TEMP/pinned-native-electron.zip"
+      - name: Actual OS safeStorage across three native processes
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: |
+          set -eu
+          manifest=(candidate/*.json)
+          python3 desktop/electron/installer/native_vault.py "${manifest[0]}" "$RUNNER_TEMP/pinned-native-electron.zip"
+      - name: Original renderer, synthetic provider and OS vault across three processes
+        if: ${{ !cancelled() && steps.runtime.outcome == 'success' }}
+        run: |
+          set -eu
+          manifest=(candidate/*.json)
+          python3 desktop/electron/installer/materialize_source.py "${manifest[0]}" "$RUNNER_TEMP/frozen-app-source"
+          python3 desktop/electron/installer/integrated-fixture/run.py --source "$RUNNER_TEMP/frozen-app-source" --manifest "${manifest[0]}" --runtime-zip "$RUNNER_TEMP/pinned-native-electron.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && steps.exact.outcome == 'success' }}
+        with:
+          name: native-recheck-evidence-darwin-arm64-macos26
+          path: ${{ runner.temp }}/agentphone-native-evidence/installed-window.png
+          if-no-files-found: warn
+          retention-days: 3

@@ -7,6 +7,7 @@ from native_brand import rasterize,png,icns,validate_logo,SVG_SHA256
 from source_hashes import verify_sources
 from stage_runner import StageLog
 from native_runtime import PINS
+from windows_inventory import packed_guid,verify_installed,verify_absent,verify_shell,USER_UNMANAGED
 from build import TARGETS
 class Gates(unittest.TestCase):
     def test_brand_pair(self):
@@ -62,6 +63,29 @@ class Gates(unittest.TestCase):
             self.assertFalse(s.complete())
             s.accept(b'AP_VAULT_STAGE write receipt-ok')
             self.assertTrue(s.complete())
+    def test_exact_msi_inventory_acceptance(self):
+        self.assertEqual(packed_guid('{12345678-1234-ABCD-EF12-0123456789AB}'),'876543214321DCBAFE211032547698BA')
+        row={'context':USER_UNMANAGED,'state':'5','assignment':'0','name':'Xiaosi-AgentPhone','version':'1.2.0','cachedPackageExists':True}
+        entry={'name':'Xiaosi-AgentPhone','version':'1.2.0','hidden':None,'noRemove':None,'uninstallExactMSI':True}
+        verify_installed([row],[entry],'1.2.0')
+        verify_installed([row],[dict(entry,version='1.2')],'1.2.0')
+        for rows,arp in [
+            ([],[entry]),([row,row],[entry]),([dict(row,context=4)],[entry]),
+            ([dict(row,state='1')],[entry]),([dict(row,version='1.1.0')],[entry]),
+            ([row],[]),([row],[dict(entry,hidden=1)]),([row],[dict(entry,noRemove=1)]),
+            ([row],[dict(entry,uninstallExactMSI=False)])
+        ]:
+            with self.subTest(rows=rows,arp=arp):
+                with self.assertRaises(AssertionError):verify_installed(rows,arp,'1.2.0')
+        verify_absent([],[])
+        with self.assertRaises(AssertionError):verify_absent([row],[])
+        with self.assertRaises(AssertionError):verify_absent([],[entry])
+    def test_programs_features_visible_entry(self):
+        row={'name':'Xiaosi-AgentPhone','version':'1.2.0','uninstallVerb':True}
+        verify_shell([row],'1.2.0');verify_shell([],None)
+        for rows in ([],[row,row],[dict(row,uninstallVerb=False)],[dict(row,version='1.1.0')]):
+            with self.assertRaises(AssertionError):verify_shell(rows,'1.2.0')
+        with self.assertRaises(AssertionError):verify_shell([row],None)
     def test_runtime_pins(self):
         self.assertEqual(PINS,{target:info[1] for target,info in TARGETS.items()})
 if __name__=='__main__':unittest.main()
