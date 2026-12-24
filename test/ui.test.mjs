@@ -37,13 +37,14 @@ async function wait(check) {
   const until=Date.now()+2500;
   while (!check()) { if(Date.now()>until) throw Error('Timed out waiting for UI'); await new Promise(r=>setTimeout(r,10)); }
 }
-async function app(t, desktop=false) {
+async function app(t, desktop=false, provider=null) {
   const launch='test-launch-capability-only-000000000000000';
   let fetchCount=0;
   const fetchImpl=async(url,opts)=>{
     if(!desktop) throw Error('Unexpected external request in demo');
     fetchCount++;
     if(opts.headers.Authorization!=='Bearer desktop-fixture-key') return Response.json({}, {status:401});
+    if(provider)return provider(url,opts);
     if(new URL(url).pathname==='/v1/numbers') return Response.json({data:[{id:'desk_fixture',phoneNumber:'+12025550147',status:'active'}]});
     if(new URL(url).pathname==='/v1/usage') return Response.json({stats:{callsLast30d:0}});
     return Response.json({data:[]});
@@ -249,4 +250,58 @@ test('desktop demo visual workflow: editable SMS, exact preview, edit/cancel, co
   await a.button('结束外呼').fire('click');await a.button('确认结束').fire('click');
   await wait(()=>/已结束/.test(a.content.textContent));
   assert.equal(a.requests.filter(r=>r==='/api/outbound/commit').length,3);assert.equal(a.fetchCount(),0);
+});
+
+
+for (const kind of ['sms','call']) test('ambiguous '+kind+' after provider accepted: no silent unblock on navigation, number switch or stale/empty history',async t=>{
+  const own={id:'n_1',phoneNumber:'+12025550191',status:'active',type:'sms',outboundSms:'enabled',agentId:'agent_fixture',voiceRouting:{method:'agent'}};
+  const second={...own,id:'n_2',phoneNumber:'+12025550192'};
+  const writes=[];
+  const a=await app(t,true,async(url,opts)=>{
+    const path=new URL(url).pathname;
+    if(opts.method==='POST'){
+      writes.push({path,body:JSON.parse(opts.body)});
+      if(writes.length===1)throw Error('fixture accepted then response lost');
+      return Response.json({id:'accepted_2',status:kind==='sms'?'queued':'ringing',...(kind==='sms'?{from_number:second.phoneNumber,to_number:writes.at(-1).body.to_number}:{})});
+    }
+    if(path==='/v1/numbers')return Response.json({data:[own,second]});
+    if(path==='/v1/numbers/n_1')return Response.json(own);
+    if(path==='/v1/numbers/n_2')return Response.json(second);
+    if(path==='/v1/usage')return Response.json({stats:{callsLast30d:0}});
+    return Response.json({data:[]}); // Intentional lag despite the recorded write above.
+  });
+  a.ids['api-key'].value='desktop-fixture-key';
+  await a.ids['connect-form'].fire('submit',{preventDefault(){}});
+  await wait(()=>a.ids.mode.dataset.mode==='live'&&a.ids.content.attrs['aria-busy']==='false');
+  const view=kind==='sms'?'messages':'calls', preview=kind==='sms'?'预览短信':'预览外呼', confirm=kind==='sms'?'确认发送':'确认外呼';
+  const fill=async()=>{
+    const to=a.label('收件／拨号号码');to.value='+12025550118';await to.fire('input');
+    if(kind==='sms'){const body=a.label('短信正文');body.value='synthetic timeout';await body.fire('input');}
+    await a.button(preview).fire('click');
+    await a.button(confirm).fire('click');
+  };
+  await a.go(view);await fill();
+  assert.equal(writes.length,1);
+  assert.match(a.content.textContent,/结果未确认/);
+  await a.go('overview');
+  assert.match(a.ids.context.textContent,/结果未确认/);
+  await a.go(kind==='sms'?'calls':'messages');
+  assert.match(a.content.textContent,/结果未确认/,'the other communication view also blocks a new operation');
+  assert.equal(a.content.all(n=>n.tag==='button'&&/预览短信|预览外呼/.test(n.textContent)).length,0);
+  await a.go(view);
+  assert.match(a.content.textContent,/结果未确认/,'navigation must not erase ambiguous outcome');
+  a.next(path=>path.startsWith('/api/overview')?Response.json({error:'mock stale'},{status:503}):null);
+  await a.refresh();assert.match(a.content.textContent,/结果未确认/);
+  assert.equal(a.button('已核对，知悉风险并继续编辑').disabled,true,'stale data cannot dismiss warning');
+  a.next(null);await a.refresh();assert.match(a.content.textContent,/结果未确认/);
+  const picker=a.label('切换发件／主叫号码');picker.value='n_2';await picker.fire('change');
+  assert.match(a.content.textContent,/结果未确认/);
+  assert.match(a.content.textContent,/没有记录也不代表未执行/);
+  assert.equal(a.content.all(n=>n.tag==='button'&&n.textContent===preview).length,0);
+  assert.equal(writes.length,1);
+  await a.button('已核对，知悉风险并继续编辑').fire('click');
+  assert.equal(a.label('收件／拨号号码').value,'','new attempt starts with a fresh draft');
+  assert.equal(writes.length,1,'acknowledgement does not submit');
+  await fill();assert.equal(writes.length,2,'only a fresh explicit confirmation performs a second operation');
+  assert.match(a.content.textContent,/官方已受理请求/);
 });

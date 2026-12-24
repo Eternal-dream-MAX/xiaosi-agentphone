@@ -37,7 +37,7 @@ Object.assign(state,{desktop:false,sessionMode:"",pane:false,mutating:false,rest
 const authHeaders=()=>capability ? {"X-AP-Session":capability} : {};
 function dropSnapshot() {
   ++sessionRevision;clearTimeout(expiryTimer);++serial; activeRequest?.abort(); state.data=null; state.selected=""; state.error=""; state.notice=""; state.busy=false;
-  clearComposer();
+  clearComposer(); state.unresolvedOutbound=null;
   state.directions={messages:"all",calls:"all"}; state.query={messages:"",calls:""}; state.reveal={messages:false,calls:false};
 }
 function accountView() {
@@ -353,7 +353,7 @@ function rowFor(row,key) {
   if(key==="calls") {
     last.append(el("span",null,duration(row.durationSeconds)));
     if(dirOf(row)==="outbound"&&ACTIVE_CALLS.has(row.status)&&canCommunicate(state.data)){
-      const stop=actionButton("结束外呼","button");stop.disabled=state.actionBusy||state.composer.uncertain;
+      const stop=actionButton("结束外呼","button");stop.disabled=state.actionBusy||!!state.unresolvedOutbound;
       stop.addEventListener("click",()=>{state.composer.endId=row.id;return prepareCommunication({kind:"end",numberId:state.selected,callId:row.id});});last.append(stop);
     }
   }
@@ -370,7 +370,7 @@ function rowFor(row,key) {
     const peer=dirOf(row)==="inbound"?row.from:row.to;
     if(normalizedNumber(peer)&&canCommunicate(state.data)){
       const reply=actionButton("编辑回复","button");
-      reply.disabled=state.actionBusy||state.composer.uncertain;
+      reply.disabled=state.actionBusy||!!state.unresolvedOutbound;
       reply.addEventListener("click",()=>{state.composer.to=peer;state.composer.review=null;state.composer.note="";render(); CONTENT.querySelector(".compose-panel")?.scrollIntoView?.({block:"start"});});
       last.append(reply);
     }
@@ -449,8 +449,10 @@ function renderCommunication(d,key) {
   draw(); return p;
 }
 const ACTIVE_CALLS = new Set(["queued","ringing","answered","in-progress","in_progress","initiated","pending"]);
-const emptyComposer = () => ({to:"",body:"",review:null,note:"",uncertain:false,endId:""});
+const emptyComposer = () => ({to:"",body:"",review:null,note:"",endId:""});
 state.composer=emptyComposer();
+// A paid action with an unknown outcome is session state, not draft state.
+state.unresolvedOutbound=null;
 state.actionBusy=false;
 function clearComposer(){state.composer=emptyComposer();}
 function canCommunicate(d){
@@ -474,7 +476,7 @@ async function outboundFetch(path,input){
   }finally{clearTimeout(time);}
 }
 async function prepareCommunication(draft){
-  if(state.actionBusy || state.composer.uncertain || !canCommunicate(state.data))return;
+  if(state.actionBusy || state.unresolvedOutbound || !canCommunicate(state.data))return;
   const rev=sessionRevision,c=state.composer;
   state.actionBusy=true;c.review=null;c.note="正在确认所选号码与通信能力…";render();
   try{
@@ -489,7 +491,7 @@ async function prepareCommunication(draft){
 }
 async function commitCommunication(){
   const c=state.composer, review=c.review;
-  if(!review||state.actionBusy||!canCommunicate(state.data))return;
+  if(!review||state.actionBusy||state.unresolvedOutbound||!canCommunicate(state.data))return;
   const rev=sessionRevision, kind=review.preview.kind;
   c.review=null;state.actionBusy=true;c.note="正在提交，禁止重复操作…";render();
   let refreshNeeded=false;
@@ -503,12 +505,15 @@ async function commitCommunication(){
     c.to="";c.body="";c.endId="";refreshNeeded=true;
   }catch(e){
     if(rev!==sessionRevision||c!==state.composer)return;
-    c.uncertain=!e?.code||e.code==="OUTCOME_UNKNOWN"||e.code==="SESSION_CHANGED";
-    c.note=c.uncertain?"结果未确认，可能已执行。请先核对官方记录，不要直接重复发送或拨号。":e.message;
+    const uncertain=!e?.code||e.code==="OUTCOME_UNKNOWN"||e.code==="SESSION_CHANGED";
+    if(uncertain){
+      state.unresolvedOutbound={kind}; // Keep only the operation type; no body, destination or key.
+      clearComposer();
+    }else c.note=e.message;
   }finally{
     state.actionBusy=false;
     if(refreshNeeded&&c===state.composer)await refresh(state.selected);
-    if(c===state.composer)render();
+    if(rev===sessionRevision)render();
   }
 }
 function renderCompose(d,key){
@@ -526,8 +531,14 @@ function renderCompose(d,key){
   else p.append(el("p","fine-print","只支持单个国际号码的普通文本 SMS，不发送群组或附件。费用按分段及目的地计，发送前请核对对方同意。"));
   if(reason&&!c.endId)p.append(el("p","quality-note",reason));
   if(c.note){const note=el("p","compose-feedback",c.note);note.setAttribute("role","status");p.append(note);}
-  if(c.uncertain){
-    const b=actionButton("已核对记录，继续编辑");b.disabled=state.actionBusy;b.addEventListener("click",()=>{c.uncertain=false;c.note="";render();});p.append(b);return p;
+  if(state.unresolvedOutbound){
+    const kindLabel={sms:"短信发送",call:"语音 Agent 外呼",end:"结束外呼"}[state.unresolvedOutbound.kind];
+    const warning=el("p","compose-feedback",kindLabel+"结果未确认，可能已执行。请先核对官方记录；没有记录也不代表未执行。继续后发起的是新的操作，可能再次计费。");
+    warning.setAttribute("role","alert");p.append(warning);
+    const b=actionButton("已核对，知悉风险并继续编辑");
+    b.disabled=state.actionBusy||state.busy||!canCommunicate(d);
+    b.addEventListener("click",()=>{if(state.actionBusy||state.busy||!canCommunicate(state.data)||!state.unresolvedOutbound)return;state.unresolvedOutbound=null;clearComposer();render();});
+    p.append(b);return p;
   }
   if(c.review){
     const r=c.review.preview;
@@ -636,6 +647,7 @@ function render() {
   }
   else if(mode==="live") context.textContent = "已从官方接口读取 · 时间按本机时区显示";
   if (!state.busy && state.notice) context.textContent += " " + state.notice;
+  if(state.unresolvedOutbound)context.textContent += " 上次通信结果未确认，请到短信或通话页核对；切换页面或刷新不会解除提醒。";
   CONTENT.setAttribute("aria-busy",String(state.busy));
   if (!d) {
     CONTENT.replaceChildren(el("div","placeholder",state.busy ? "正在读取，请稍候…" : "可点击右上角刷新重试。")); return;
