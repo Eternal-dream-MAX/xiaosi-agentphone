@@ -93,7 +93,7 @@ function startServer() {
 }
 async function start() {
   origin = await startServer();
-  for (const path of ['/', '/app.js', '/styles.css', '/brand-mark.svg']) {
+  for (const path of ['/', '/app.js', '/settings.js', '/styles.css', '/brand-mark.svg']) {
     const ready = await fetch(origin+path, { method:'HEAD', redirect:'error', signal:AbortSignal.timeout(3000) });
     if (ready.status !== 200) throw new Error('assets');
   }

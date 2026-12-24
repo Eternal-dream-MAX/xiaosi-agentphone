@@ -174,7 +174,7 @@ h3{font-size:16px;font-weight:550;line-height:1.5}
   .brand-name{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 7px}
   .brand-name b{font-size:14px}
   .nav-caption,.sidebar-foot{display:none}
-  .nav{grid-template-columns:repeat(5,minmax(0,1fr));gap:0;margin-top:6px}
+  .nav{grid-template-columns:repeat(6,minmax(0,1fr));gap:0;margin-top:6px}
   .nav button{justify-content:center;gap:5px;padding:0 2px;min-height:44px;border-radius:0;border-bottom:2px solid transparent;color:var(--muted);font-size:14px}
   .nav button[aria-current="page"]{color:var(--action);border-bottom-color:var(--action);background:transparent}
   .nav svg{width:15px;height:15px}
@@ -381,4 +381,53 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,su
  .brand{gap:4px}
  .brand-mark{width:26px;height:26px}
  .brand-name b{font-size:12px;letter-spacing:-.025em}
+}
+
+/* Manual communication: one visible draft, explicit review and separate receipt. */
+.compose-panel { margin-bottom: 18px; }
+.compose-panel .panel-top { flex-wrap: wrap; gap: 8px; }
+.compose-sender { color: #173b69; font-weight: 600; overflow-wrap: anywhere; margin: 8px 0; }
+.compose-fields { display: grid; gap: 12px; max-width: 680px; margin-top: 14px; }
+.compose-fields label { display: grid; gap: 6px; font-size: .9rem; font-weight: 600; color: #263a57; min-width: 0; }
+.compose-fields input, .compose-fields textarea { width: 100%; box-sizing: border-box; min-width: 0; padding: 11px 12px; border: 1px solid #a7b9d2; border-radius: 10px; background: #fff; color: #142e50; font: inherit; }
+.compose-fields textarea { resize: vertical; min-height: 100px; }
+.compose-fields :is(input,textarea):disabled { background: #f1f5f9; opacity: .8; }
+.compose-fields > .button { justify-self: start; }
+.compose-feedback { border: 1px solid #b7cbe6; background: #eef6ff; color: #193a6a; border-radius: 10px; padding: 11px 13px; overflow-wrap: anywhere; }
+.compose-review { background: #f4f8fd; border: 1px solid #b5c8e3; border-radius: 12px; padding: 14px; overflow-wrap: anywhere; }
+.compose-review h3 { margin: 0 0 10px; }
+.compose-review p { margin: 6px 0; }
+.compose-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.compose-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.entry-extra .button { margin-top: 8px; font-size: .86rem; }
+@media (max-width: 420px) {
+  .compose-fields > .button, .compose-actions > .button { width: 100%; }
+}
+
+/* All six destinations remain reachable without horizontal scrolling at 320 CSS px. */
+.settings-page{display:grid;gap:16px}
+.settings-page .panel{margin:0;min-width:0}
+.settings-page :is(p,h3,small,strong,label,summary,a){overflow-wrap:anywhere}
+.settings-page .scope-label{font-weight:650;color:#173b69}
+.settings-page .panel-top{flex-wrap:wrap;gap:8px}
+.settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+.setting-option{padding:15px;background:#f5f9ff;border:1px solid #d0def0;border-radius:10px;min-width:0}
+.setting-option h3{margin:0;font-size:1rem}.setting-option p{margin:7px 0;color:#34506b;line-height:1.55}
+.setting-option a,.settings-page .fine-print+a{display:inline-flex;align-items:center;min-height:44px;color:#124f96}
+.settings-danger{border-color:#e4bac1;background:#fff8f9}
+.settings-edit,.settings-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.settings-edit label{display:grid;gap:5px;flex:1;min-width:min(180px,100%)}
+.settings-edit input{font:inherit;box-sizing:border-box;width:100%;padding:9px 12px;min-height:44px;border:1px solid #849bb3;border-radius:8px}
+.settings-page .button{min-height:44px}
+.settings-list,.trend-list{list-style:none;padding:0;margin:14px 0 0}
+.settings-list li{padding:12px 0;border-top:1px solid #d7e1ed;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.settings-list small{display:block}
+.settings-trend{border-top:1px solid #d7e1ed}
+.settings-trend summary{cursor:pointer;padding:12px 0;min-height:44px;box-sizing:border-box;color:#124f96}
+.trend-list li{padding:6px 0;border-bottom:1px dotted #c7d6e8}
+@media(max-width:420px){
+  .settings-actions{width:100%;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+  .settings-actions .button{white-space:nowrap;min-width:0;padding-inline:4px}
+  .settings-actions a{grid-column:1/-1;display:inline-flex;align-items:center;min-height:44px}
+  .settings-edit label{flex-basis:100%}
 }

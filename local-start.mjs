@@ -57,7 +57,7 @@ export async function startLocal(createApp, {
   }
   const url = 'http://' + HOST + ':' + port;
   try {
-    for (const path of ['/', '/app.js', '/styles.css']) await testPage(url + path);
+    for (const path of ['/', '/app.js', '/settings.js', '/styles.css']) await testPage(url + path);
   }
   catch {
     await new Promise(resolve => { app.close(resolve); app.closeAllConnections(); });

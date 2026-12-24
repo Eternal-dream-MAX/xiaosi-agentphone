@@ -28,7 +28,7 @@ server.on('request',(req)=>{ if(req.headers['x-ap-session']===token) idle(); });
 server.listen(0,'127.0.0.1',async ()=>{
   try{
     const origin='http://127.0.0.1:'+server.address().port;
-    for (const path of ['/','/styles.css','/app.js']) {
+    for (const path of ['/','/styles.css','/settings.js','/app.js']) {
       const response=await fetch(origin+path,{method:'HEAD',signal:AbortSignal.timeout(3000)});
       if(response.status!==200) throw new Error('assets');
     }

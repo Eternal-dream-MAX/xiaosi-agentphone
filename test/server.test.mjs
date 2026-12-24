@@ -44,7 +44,8 @@ const fakeFetch = (fn, requests) => (url, options) => {
 test('demo is clearly marked, uses fictional numbers, supports selection, and never calls upstream', async t => {
   const call = await withApp(t, { fetchImpl: () => { assert.fail('demo tried to connect upstream'); } });
   const status = await call('/api/status');
-  assert.deepEqual(status.json, { mode: 'demo' });
+  assert.deepEqual(status.json, { mode: 'demo',scopeId:null,workspaceVersion:status.json.workspaceVersion });
+  assert.match(status.json.workspaceVersion,/^[a-f0-9]{32}$/);
   assert.equal(status.headers['cache-control'], 'no-store');
   const result = await call('/api/overview');
   assert.equal(result.status, 200);

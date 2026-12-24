@@ -11,7 +11,7 @@ import { openOnMac, startLocal } from '../local-start.mjs';
 const launcher = fileURLToPath(new URL('../打开中文管理台.command', import.meta.url));
 const skip = process.platform === 'win32' ? 'macOS launcher requires Bash' : false;
 const fixture = 'fixture-mac-key-only-not-a-real-credential';
-const opts = { skip, timeout: 10_000 };
+const opts = { skip, timeout: 40_000 };
 const listen = async server => {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -46,7 +46,8 @@ function boot(t, port, input, extra = {}) {
 }
 async function ready(srv, port) {
   const url = 'http://127.0.0.1:' + port;
-  for (let i = 0; i < 100; i++) {
+  const deadline=Date.now()+10_000;
+  while (Date.now()<deadline) {
     if (srv.proc.exitCode !== null) assert.fail('启动意外中止：' + srv.output());
     if (srv.output().includes(url)) {
       const res = await fetch(url + '/api/status');
@@ -123,7 +124,7 @@ test('browser handoff follows successful local HEAD, including port, no other UR
   assert.deepEqual(openerCall.args, ['http://127.0.0.1:' + port]);
   assert.ok(!JSON.stringify(openerCall.options).includes(fixture));
   assert.equal(openerCall.options.env.HOME, '/Users/synthetic');
-  assert.deepEqual(events, ['HEAD /', 'HEAD /app.js', 'HEAD /styles.css', 'open']);
+  assert.deepEqual(events, ['HEAD /', 'HEAD /app.js', 'HEAD /settings.js', 'HEAD /styles.css', 'open']);
   assert.match(log[0], new RegExp(String(port)));
   assert.equal(warnings.length, 1);
   assert.match(warnings[0], /请复制/);

@@ -10,7 +10,7 @@ const origin = 'http://127.0.0.1:54321';
 const launch = 'a'.repeat(64);
 const approved = ['https://agentphone.ai/dashboard', 'https://agentphone.ai/settings', 'https://docs.agentphone.ai/usage'];
 test('same secured homepage across every UI view and accessibility skip target',()=>{
-  for(const frag of ['', '#main', '#overview', '#numbers', '#messages', '#calls', '#usage', '#session='+launch]) {
+  for(const frag of ['', '#main', '#overview', '#numbers', '#messages', '#calls', '#usage', '#settings', '#session='+launch]) {
     assert.equal(isLocalDocument(origin+'/'+frag,origin),true);
   }
   for(const url of [undefined, 'https://agentphone.ai/dashboard', origin+'/foo', origin+'/?session='+launch, origin+'/#some-unrecognized-view', origin+'/#session=bad','http://localhost:54321/','http://another@127.0.0.1:54321/']) {
@@ -22,6 +22,7 @@ test('renderer network confined to local packaged assets and read/connection tra
   assert.ok(request('/#session='+launch,'GET','mainFrame'));
   assert.ok(request('/#messages','GET','mainFrame'));
   assert.ok(request('/app.js','GET','script'));
+  assert.ok(request('/settings.js','GET','script'));
   assert.ok(request('/styles.css','GET','stylesheet'));
   assert.ok(request('/brand-mark.svg','GET','image'));
   for(const [path,method,type] of [
