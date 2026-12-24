@@ -9,7 +9,9 @@ const API = new Map([
   ['/api/status', new Set(['GET'])],
   ['/api/overview', new Set(['GET'])],
   ['/api/session', new Set(['POST', 'DELETE'])],
-  ['/api/quit', new Set(['POST'])]
+  ['/api/quit', new Set(['POST'])],
+  ['/api/outbound/prepare', new Set(['POST'])],
+  ['/api/outbound/commit', new Set(['POST'])]
 ]);
 const UI_FRAGMENTS = new Set(['', '#main', '#overview', '#numbers', '#messages', '#calls', '#usage']);
 const SESSION_FRAGMENT = /^#session=[a-f0-9]{64}$/;

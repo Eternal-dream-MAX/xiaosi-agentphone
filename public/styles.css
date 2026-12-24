@@ -382,3 +382,24 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,su
  .brand-mark{width:26px;height:26px}
  .brand-name b{font-size:12px;letter-spacing:-.025em}
 }
+
+/* Manual communication: one visible draft, explicit review and separate receipt. */
+.compose-panel { margin-bottom: 18px; }
+.compose-panel .panel-top { flex-wrap: wrap; gap: 8px; }
+.compose-sender { color: #173b69; font-weight: 600; overflow-wrap: anywhere; margin: 8px 0; }
+.compose-fields { display: grid; gap: 12px; max-width: 680px; margin-top: 14px; }
+.compose-fields label { display: grid; gap: 6px; font-size: .9rem; font-weight: 600; color: #263a57; min-width: 0; }
+.compose-fields input, .compose-fields textarea { width: 100%; box-sizing: border-box; min-width: 0; padding: 11px 12px; border: 1px solid #a7b9d2; border-radius: 10px; background: #fff; color: #142e50; font: inherit; }
+.compose-fields textarea { resize: vertical; min-height: 100px; }
+.compose-fields :is(input,textarea):disabled { background: #f1f5f9; opacity: .8; }
+.compose-fields > .button { justify-self: start; }
+.compose-feedback { border: 1px solid #b7cbe6; background: #eef6ff; color: #193a6a; border-radius: 10px; padding: 11px 13px; overflow-wrap: anywhere; }
+.compose-review { background: #f4f8fd; border: 1px solid #b5c8e3; border-radius: 12px; padding: 14px; overflow-wrap: anywhere; }
+.compose-review h3 { margin: 0 0 10px; }
+.compose-review p { margin: 6px 0; }
+.compose-review pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.compose-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.entry-extra .button { margin-top: 8px; font-size: .86rem; }
+@media (max-width: 420px) {
+  .compose-fields > .button, .compose-actions > .button { width: 100%; }
+}

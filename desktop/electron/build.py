@@ -25,9 +25,9 @@ import zipfile
 from native_brand import embed_windows_logo, icns, png, rasterize
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 # Native build sequence stays ahead of earlier private builds; user-facing semver resets.
-MAC_BUILD_VERSION = "160"
+MAC_BUILD_VERSION = "161"
 ELECTRON = "45.8.2"
 APP = "Xiaosi-AgentPhone 号码管理台"
 RELEASE_NAME = "Xiaosi-AgentPhone"

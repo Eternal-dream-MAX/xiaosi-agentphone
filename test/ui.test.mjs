@@ -217,3 +217,36 @@ test('desktop onboarding: tab token only, opt-in demo, fixture login, disconnect
   await wait(()=>i['view-title'].textContent==='应用已退出');assert.equal(a.memory.size,0);
   assert.match(i.context.textContent,/可以关闭此窗口/);assert.match(a.content.textContent,/重新打开 Xiaosi-AgentPhone 号码管理台/);
 });
+
+test('desktop demo visual workflow: editable SMS, exact preview, edit/cancel, confirmed send, Agent call and end',async t=>{
+  const a=await app(t,true);
+  await a.ids['try-demo'].fire('click');
+  await wait(()=>a.ids.mode.dataset.mode==='demo'&&a.ids.content.attrs['aria-busy']==='false');
+  await a.go('messages');
+  assert.equal(a.button('预览短信').disabled,true,'first demo number has no registration');
+  const picker=a.label('切换发件／主叫号码');picker.value='demo_second';await picker.fire('change');
+  const to=a.label('收件／拨号号码'),body=a.label('短信正文');
+  to.value='+12025550118';await to.fire('input');body.value='编辑之后发送 <synthetic>';await body.fire('input');
+  await a.button('预览短信').fire('click');
+  assert.match(a.content.textContent,/\+12025550191/);assert.match(a.content.textContent,/编辑之后发送 <synthetic>/);
+  assert.equal(a.requests.filter(r=>r==='/api/outbound/commit').length,0);
+  await a.button('返回编辑').fire('click');
+  assert.equal(a.label('短信正文').value,'编辑之后发送 <synthetic>');
+  await a.button('预览短信').fire('click');await a.button('确认发送').fire('click');
+  await wait(()=>/演示：未发起真实通信/.test(a.content.textContent));
+  assert.equal(a.requests.filter(r=>r==='/api/outbound/commit').length,1);
+  assert.equal(a.fetchCount(),0,'demo uses no upstream');
+  assert.doesNotMatch(a.content.textContent,/编辑之后发送 <synthetic>/,'sent body remains collapsed');
+  const detail=a.find(e=>e.tag==='details');detail.open=true;await detail.fire('toggle');assert.match(a.content.textContent,/编辑之后发送 <synthetic>/);
+  await a.button('编辑回复').fire('click');assert.equal(a.label('收件／拨号号码').value,'+12025550118');
+  await a.go('calls');
+  assert.match(a.content.textContent,/不使用本机麦克风/);
+  let dial=a.label('收件／拨号号码');dial.value='+12025550118';await dial.fire('input');
+  await a.button('预览外呼').fire('click');
+  assert.match(a.content.textContent,/demo_agent_two/);
+  await a.button('确认外呼').fire('click');
+  await wait(()=>/响铃中/.test(a.content.textContent));
+  await a.button('结束外呼').fire('click');await a.button('确认结束').fire('click');
+  await wait(()=>/已结束/.test(a.content.textContent));
+  assert.equal(a.requests.filter(r=>r==='/api/outbound/commit').length,3);assert.equal(a.fetchCount(),0);
+});
